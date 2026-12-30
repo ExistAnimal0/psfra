@@ -105,23 +105,25 @@ def solve_contacts(points, iterations=10):
             cp.solve()
 
 
-REPAIR_PEN = 0.08   # metres of overlap before a pair is repaired
+REPAIR_MARGIN = 0.02   # metres past a pair's own slop before it is repaired
 
 
-def repair_overlaps(points, joints, min_pen=REPAIR_PEN, iterations=3):
+def repair_overlaps(points, joints, margin=REPAIR_MARGIN, iterations=3):
     """Push apart pairs that are deeply embedded in each other.
 
     Runs after position integration, where the velocity solver has already
-    had its chance. Pairs are re-detected so the normal is current; overlap
-    below the pair's material slop is left alone, so resting contacts are
-    untouched and soft bodies keep sinking; jointed pairs are skipped, since
-    their joints govern them. Correction is weighted by inverse mass, so
-    static bodies do not move.
+    had its chance. Any pair overlapping past its own material slop is a
+    candidate; it is pushed apart only once its *current* overlap exceeds the
+    slop by more than `margin`, so bodies that sink to their slop by design
+    are left alone while embedded pairs are separated. Pairs are re-detected
+    so the normal is current; jointed pairs are skipped, since their joints
+    govern them. Correction is weighted by inverse mass, so static bodies do
+    not move.
     """
     joined = {(id(j.a), id(j.b)) for j in joints}
     deep = {}
     for cp in points:
-        if cp.pen > min_pen:
+        if cp.pen > cp.slop:
             deep[(id(cp.a), id(cp.b))] = (cp.a, cp.b)
 
     for key, (a, b) in deep.items():
@@ -136,7 +138,7 @@ def repair_overlaps(points, joints, min_pen=REPAIR_PEN, iterations=3):
             if m is None:
                 break
             pen = max(float(p) for _, p in m.points)
-            if pen <= slop:
+            if pen <= slop + margin:
                 break
             shift = m.normal * ((pen - slop) / total)
             a.pos -= shift * a.inv_mass

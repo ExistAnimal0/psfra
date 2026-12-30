@@ -397,6 +397,25 @@ class TestDeepOverlap3D(unittest.TestCase):
         zs = sorted(b.pos[2] for b in w.bodies if b.dynamic)
         self.assertGreater(min(np.diff(zs)), 0.98)
 
+    def test_fast_sphere_stops_at_the_wall_instead_of_passing(self):
+        w = World3D(dt=1 / 120)
+        wall = w.add_box((0.4, 3.0, 3.0), pos=(4.0, 0.0, 1.5), static=True,
+                         name="wall")
+        sph = w.add_sphere(0.3, pos=(0.0, 0.0, 1.5), name="bullet")
+        sph.vel = np.array([80.0, 0.0, 0.0])   # 0.67 m per step, wall is 0.4 m
+        self.assertGreater(w._substeps(w.dt, 1), 1)
+        w.run(0.6)
+        self.assertLess(sph.pos[0], 3.7)   # never crossed the wall
+        m = collide3d(wall, sph)
+        if m is not None:
+            self.assertLess(max(float(p) for p in m.penetration), 0.02)
+
+    def test_slow_world_gets_no_extra_substeps(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        w.add_box((1.0, 1.0, 1.0), pos=(0.0, 0.0, 3.0))
+        self.assertEqual(w._substeps(w.dt, 1), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

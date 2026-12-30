@@ -218,3 +218,55 @@ class TestDeepOverlap(unittest.TestCase):
         w.run(2.0)
         # foam is meant to sink in: its centre ends below the resting height
         self.assertLess(foam.pos[1], 0.5)
+
+    def test_soft_pairs_stay_within_their_slop(self):
+        # the repair threshold is per-pair, so soft bodies may sink but never
+        # past their own slop, and never sit embedded
+        from psfra.materials import DEFAULT, FOAM, combine_softness
+        from psfra.solver import REPAIR_MARGIN
+
+        slop = 0.005 + 0.05 * combine_softness(FOAM, DEFAULT)
+        w = World(dt=1 / 120)
+        w.add_ground()
+        for i in range(5):
+            w.add_box(0.8, 0.8, pos=(-0.4 + i * 0.2, 1.0 + i * 0.9),
+                      material=FOAM)
+        w.run(3.0)
+        self.assertLess(_worst_penetration(w), slop + REPAIR_MARGIN + 0.01)
+        foam = w.bodies[1]
+        self.assertLess(foam.pos[1], 0.45)   # sank past a rigid rest height
+
+
+class TestContinuousCollision(unittest.TestCase):
+    def test_fast_body_stops_at_the_wall_instead_of_passing(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        wall = w.add_box(0.4, 3.0, pos=(4.0, 1.5), static=True, name="wall")
+        bullet = w.add_box(0.6, 0.6, pos=(0.0, 1.0), name="bullet")
+        bullet.vel = np.array([60.0, 0.0])   # 0.5 m per step, wall is 0.4 m
+        self.assertGreater(w._substeps(w.dt, 1), 1)   # forced extra substeps
+        w.run(0.6)
+        self.assertLess(bullet.pos[0], 3.8)           # never crossed the wall
+        self.assertLess(_worst_penetration(w), 0.02)
+
+    def test_ccd_off_reproduces_the_tunnel(self):
+        w = World(dt=1 / 120, ccd=False)
+        w.add_ground()
+        w.add_box(0.4, 3.0, pos=(4.0, 1.5), static=True, name="wall")
+        bullet = w.add_box(0.6, 0.6, pos=(0.0, 1.0), name="bullet")
+        bullet.vel = np.array([60.0, 0.0])
+        w.run(0.6)
+        self.assertGreater(bullet.pos[0], 4.2)   # the old behaviour
+
+    def test_substep_count_is_capped(self):
+        w = World(dt=1 / 120, ccd_substeps=3)
+        w.add_ground()
+        bullet = w.add_box(0.6, 0.6, pos=(0.0, 1.0), name="bullet")
+        bullet.vel = np.array([1000.0, 0.0])
+        self.assertEqual(w._substeps(w.dt, 1), 3)   # bounded, not unbounded
+
+    def test_slow_world_gets_no_extra_substeps(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        w.add_box(1.0, 1.0, pos=(0.0, 3.0))
+        self.assertEqual(w._substeps(w.dt, 1), 1)

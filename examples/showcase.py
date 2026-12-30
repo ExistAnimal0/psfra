@@ -54,7 +54,9 @@ def setup(world):
                          material=STEEL, name="post")
     arm1 = world.add_box(0.22, 1.8, pos=(0.9, 3.25), material=STEEL,
                          name="arm1")
-    arm2 = world.add_box(0.20, 1.4, pos=(0.9, 1.65), material=WOOD,
+    # arm2's top edge sits 0.15 m below the elbow pivot: its corners clear
+    # arm1 through the whole sweep instead of pivoting into it
+    arm2 = world.add_box(0.20, 1.4, pos=(0.9, 1.5), material=WOOD,
                          name="arm2")
     world.arm1 = world.add_joint(post, arm1, anchor=(0.9, 4.15),
                                  motor={"kp": 60.0, "kd": 6.0,
@@ -63,7 +65,7 @@ def setup(world):
     world.arm2 = world.add_joint(arm1, arm2, anchor=(0.9, 2.35),
                                  motor={"kp": 50.0, "kd": 5.0,
                                         "max_torque": 60.0},
-                                 limits=(-1.5, 1.5), name="elbow")
+                                 limits=(-0.7, 0.7), name="elbow")
 
     # ---- PID hover ----
     hover = world.add_box(0.7, 0.7, pos=(-5.2, 1.0), material=WOOD,

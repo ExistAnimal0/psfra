@@ -1,4 +1,5 @@
 """World: bodies, joints, thrusters, scripts, agents — and the step loop."""
+import math
 import time
 
 import numpy as np
@@ -13,9 +14,15 @@ from .scripts import Script
 
 
 class World:
-    def __init__(self, gravity=(0.0, -9.81), dt=1.0 / 120.0):
+    def __init__(self, gravity=(0.0, -9.81), dt=1.0 / 120.0,
+                 ccd=True, ccd_substeps=8):
+        """ccd=True substeps a step so no body travels further than half its
+        smallest half-width in one substep; ccd_substeps caps the count.
+        """
         self.gravity = np.asarray(gravity, dtype=float)
         self.dt = float(dt)
+        self.ccd = bool(ccd)
+        self.ccd_substeps = int(ccd_substeps)
         self.time = 0.0
         self.bodies = []
         self.joints = []
@@ -70,12 +77,37 @@ class World:
         return s
 
     # ---- simulation ------------------------------------------------------
+    def _substeps(self, dt, n):
+        """Substeps needed so no body crosses another shape within one.
+
+        A body that moves further than half its smallest half-width in a
+        substep can pass clean through a neighbour and never be detected —
+        tunnelling. Fast bodies therefore force extra substeps. The count is
+        capped by `ccd_substeps`: past the ceiling the step is bounded and
+        any deep overlap left over is handled by `repair_overlaps`.
+        """
+        if not self.ccd or n >= self.ccd_substeps:
+            return n
+        g = float(np.hypot(*self.gravity))
+        worst = 0.0
+        for b in self.bodies:
+            if b.is_static:
+                continue
+            half = float(np.min(b.shape.aabb_half()))
+            if half <= 0.0:
+                continue
+            travel = float(np.hypot(*b.vel)) + g * dt
+            worst = max(worst, (travel * dt) / (0.5 * half))
+        if worst <= n:
+            return n
+        return min(self.ccd_substeps, int(math.ceil(worst)))
+
     def step(self, dt=None, iterations=10):
         dt = self.dt if dt is None else float(dt)
         for ag in self.agents:
             if not ag.done:
                 ag.act(self)
-        n = max(1, int(round(dt / self.dt)))
+        n = self._substeps(dt, max(1, int(round(dt / self.dt))))
         h = dt / n
         for _ in range(n):
             self._substep(h, iterations)

@@ -214,14 +214,21 @@ pairs stay within 5 mm.
 A deeper overlap cannot be fixed by impulses: the normal impulse is clamped
 at zero, so a body that ends up inside another stays there and drifts
 through it. Both worlds therefore run `repair_overlaps` after position
-integration — it re-detects only pairs past 8 cm of overlap, pushes them
-apart along the current normal weighted by inverse mass, leaves jointed
-pairs to their joints, and leaves anything under the slop untouched.
+integration — it re-detects only pairs whose overlap exceeds their own slop
+by more than 2 cm, pushes them apart along the current normal weighted by
+inverse mass, leaves jointed pairs to their joints, and leaves anything
+under the slop untouched.
 
-True tunnelling is still possible when a step moves a body further than the
-shape it is hitting (0.5 m at 60 m/s through a 0.4 m wall): the body passes
-through rather than staying embedded. Swept/continuous collision detection
-is on the roadmap.
+True tunnelling is handled by adaptive substepping, not by a swept test.
+`World._substeps` / `World3D._substeps` ask: how far does the fastest body
+travel this step, in units of its own smallest half-width? If it would cross
+half of itself in one substep, the step is split into more substeps — so a
+body moving 0.5 m per step through a 0.4 m wall is detected the moment it
+enters, and stops, instead of passing clean through. `World(ccd=False)`
+disables it; `World(ccd_substeps=n)` bounds the count (default 8), so a
+1000 m/s body costs a fixed ceiling rather than an unbounded step, and any
+overlap left past that ceiling is repaired as above. Slow worlds cost
+nothing: nothing is fast enough to trigger a split.
 
 ## Layout
 
