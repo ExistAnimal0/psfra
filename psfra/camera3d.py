@@ -9,6 +9,12 @@ from PIL import Image, ImageDraw
 
 from .shapes3d import Box3D, Sphere3D
 
+def _rotate(v, axis, angle):
+    """Rotate `v` about a unit `axis` by `angle` radians (Rodrigues)."""
+    c, s = np.cos(angle), np.sin(angle)
+    return v * c + np.cross(axis, v) * s + axis * (axis @ v) * (1.0 - c)
+
+
 NEAR = 0.05
 LIGHT = np.array([0.4, -0.6, 0.8])
 LIGHT = LIGHT / float(np.linalg.norm(LIGHT))
@@ -29,14 +35,54 @@ class Camera3D:
         r /= max(1e-12, float(np.linalg.norm(r)))
         self.fwd, self.right, self.upv = f, r, np.cross(r, f)
         self.fx = (self.width / 2.0) / np.tan(np.radians(self.fov) / 2.0)
+        self.home = (self.pos.copy(), self.target.copy())
+        self._look()
 
-    def follow(self, point, margin=0.0):
-        self.target = np.asarray(point, dtype=float)
+    def _look(self):
         f = self.target - self.pos
         f /= max(1e-12, float(np.linalg.norm(f)))
         r = np.cross(f, self.up)
         r /= max(1e-12, float(np.linalg.norm(r)))
         self.fwd, self.right, self.upv = f, r, np.cross(r, f)
+
+    def follow(self, point, margin=0.0):
+        self.target = np.asarray(point, dtype=float)
+        self._look()
+
+    # ---- interactive orbit -----------------------------------------------
+    def orbit(self, dyaw=0.0, dpitch=0.0, dzoom=0.0):
+        """Move the viewpoint around the target.
+
+        dyaw turns about the world up axis, dpitch raises the viewpoint,
+        dzoom scales the distance. The view stays above the ground plane and
+        within a sane range.
+        """
+        v = self.pos - self.target
+        dist = float(np.linalg.norm(v))
+        if dist < 1e-9:
+            return
+        v = _rotate(v, self.up, dyaw)
+        right = np.cross(v, self.up)
+        n = float(np.linalg.norm(right))
+        if n > 1e-9:
+            v = _rotate(v, right / n, dpitch)   # positive raises the viewpoint
+        dist = min(60.0, max(2.0, dist * (1.0 + dzoom)))
+        v /= max(1e-12, float(np.linalg.norm(v)))
+        # keep the viewpoint above the ground plane, preserving its bearing
+        min_z = 0.3 - float(self.target[2])
+        if float(v[2]) * dist < min_z:
+            horiz = np.array([float(v[0]), float(v[1]), 0.0])
+            if float(np.linalg.norm(horiz)) < 1e-9:
+                horiz = np.array([1.0, 0.0, 0.0])
+            v = np.array([float(horiz[0]), float(horiz[1]), max(min_z, 0.0) / dist])
+            v /= max(1e-12, float(np.linalg.norm(v)))
+        self.pos = self.target + v * dist
+        self._look()
+
+    def reset(self):
+        """Return the viewpoint to where it was constructed."""
+        self.pos, self.target = self.home[0].copy(), self.home[1].copy()
+        self._look()
 
     # ---- projection ------------------------------------------------------
     def _cam(self, p):

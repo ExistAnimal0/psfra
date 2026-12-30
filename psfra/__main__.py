@@ -34,6 +34,25 @@ def _serve(render, port):
     return viewer
 
 
+# rad/s for yaw, pitch, zoom; 'r' resets the view
+_ORBIT = {"a": -1.1, "d": 1.1, "w": 0.7, "s": -0.7, "q": -0.9, "e": 0.9}
+
+
+def _orbit_from_keys(viewer, cam, dt):
+    """Turn the served view with whichever keys the browser holds down."""
+    if viewer is None or not hasattr(cam, "orbit"):
+        return
+    keys = viewer.held()
+    if "r" in keys:
+        cam.reset()
+        return
+    dyaw = sum(_ORBIT[k] for k in keys if k in ("a", "d"))
+    dpitch = sum(_ORBIT[k] for k in keys if k in ("w", "s"))
+    dzoom = sum(_ORBIT[k] for k in keys if k in ("q", "e"))
+    if dyaw or dpitch or dzoom:
+        cam.orbit(dyaw * dt, dpitch * dt, dzoom * dt)
+
+
 def cmd_demo(args):
     from .nn import MLP
     from .camera import Camera
@@ -117,6 +136,7 @@ def cmd_script(args):
     frames = []
 
     def on_step(w):
+        _orbit_from_keys(viewer, cam, w.dt)
         img = cam.render(w)
         if viewer is not None:
             viewer.step(w)
@@ -152,6 +172,7 @@ def cmd_demo3d(args):
     frames = []
 
     def on_step(world):
+        _orbit_from_keys(viewer, cam, world.dt)
         img = render(world)
         if viewer is not None:
             viewer.step(world)
@@ -220,6 +241,7 @@ def cmd_script3d(args):
     frames = []
 
     def on_step(w):
+        _orbit_from_keys(viewer, cam, w.dt)
         img = cam.render(w)
         if viewer is not None:
             viewer.step(w)

@@ -25,6 +25,10 @@ Endpoints:
     /stream  multipart/x-mixed-replace MJPEG stream
     /latest  one JPEG of the newest frame
     /info    JSON: frames, time, bodies
+    /key     POST the keys held down in the browser; GET reads them back
+
+A world that has a camera can poll `held()` from its step callback and turn
+the view with it; see `psfra.cli._orbit_from_keys`.
 """
 from __future__ import annotations
 
@@ -41,7 +45,24 @@ img{max-width:100%;display:block}</style></head>
 <h3>PSFRA live preview</h3>
 <img src="/stream" alt="live">
 <div id="s">waiting for first frame</div>
+<div id="k">keys: a/d yaw &middot; w/s pitch &middot; q/e zoom &middot; r reset</div>
 <script>
+const held=new Set();
+const KEYS=['a','d','w','s','q','e','r'];
+async function send(){
+  try{await fetch('/key',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({keys:[...held]})});}catch(e){}
+}
+addEventListener('keydown',ev=>{
+  const k=ev.key.toLowerCase();
+  if(KEYS.includes(k)){held.add(k);send();ev.preventDefault();}
+});
+addEventListener('keyup',ev=>{
+  const k=ev.key.toLowerCase();
+  if(KEYS.includes(k)){held.delete(k);send();}
+});
+addEventListener('blur',()=>{held.clear();send();});
 async function tick(){
   try{const d=await (await fetch('/info')).json();
   document.getElementById('s').textContent=
@@ -82,6 +103,13 @@ class Viewer:
         self.frames = 0
         self.time = 0.0
         self.bodies = 0
+        self._keys = set()
+
+    # ------------------------------------------------------------------ --
+    def held(self) -> set[str]:
+        """Keys the browser reports as pressed — for a camera to orbit."""
+        with self._lock:
+            return set(self._keys)
 
     # ------------------------------------------------------------------ --
     def step(self, world) -> None:
@@ -121,9 +149,25 @@ class Viewer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def do_POST(self):
+                if self.path == "/key":
+                    try:
+                        n = int(self.headers.get("Content-Length", 0))
+                        keys = json.loads(self.rfile.read(n)).get("keys", [])
+                    except (ValueError, json.JSONDecodeError):
+                        keys = []
+                    with viewer._lock:
+                        viewer._keys = {str(k).lower() for k in keys}
+                    self._send(b"ok", "text/plain")
+                else:
+                    self.send_error(404)
+
             def do_GET(self):
                 if self.path == "/" or self.path == "":
                     self._send(_PAGE.encode(), "text/html; charset=utf-8")
+                elif self.path == "/key":
+                    self._send(json.dumps(sorted(viewer.held())).encode(),
+                               "application/json")
                 elif self.path == "/info":
                     self._send(json.dumps(viewer.info()).encode(),
                                "application/json")

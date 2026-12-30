@@ -332,6 +332,35 @@ class TestCamera3D(unittest.TestCase):
         arr = cam.render_array(w)
         self.assertEqual(arr.shape, (150, 200, 3))
 
+    def test_orbit_raises_and_lowers_the_viewpoint(self):
+        cam = Camera3D(pos=(7.0, -8.0, 5.0), target=(0.0, 0.0, 2.0),
+                       width=120, height=90)
+        cam.orbit(dpitch=0.4)
+        self.assertGreater(cam.pos[2], 5.0)
+        cam.reset()
+        cam.orbit(dpitch=-0.4)
+        self.assertLess(cam.pos[2], 5.0)
+        cam.reset()
+        self.assertEqual(tuple(cam.pos.round(6)), (7.0, -8.0, 5.0))
+
+    def test_orbit_stays_above_the_ground_and_zoom_stays_sane(self):
+        cam = Camera3D(pos=(7.0, -8.0, 5.0), target=(0.0, 0.0, 2.0),
+                       width=120, height=90)
+        cam.orbit(dpitch=-3.0)
+        self.assertGreater(cam.pos[2], 0.3)
+        cam.orbit(dzoom=-1.5)
+        self.assertGreater(float(np.linalg.norm(cam.pos - cam.target)), 1.9)
+        cam.orbit(dzoom=20.0)
+        self.assertLess(float(np.linalg.norm(cam.pos - cam.target)), 61.0)
+
+    def test_orbit_keeps_rendering(self):
+        w = World3D()
+        w.add_ground()
+        w.add_box((1, 1, 1), pos=(0, 0, 1), material=RUBBER)
+        cam = Camera3D(width=120, height=90)
+        cam.orbit(dyaw=0.8, dpitch=0.5, dzoom=-0.3)
+        self.assertEqual(cam.render(w).size, (120, 90))
+
     def test_body_behind_camera_not_drawn(self):
         w = World3D()
         cam = Camera3D(pos=(0, 0, 0), target=(1, 0, 0), width=64, height=64)

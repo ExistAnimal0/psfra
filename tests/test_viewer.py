@@ -26,6 +26,33 @@ class TestViewer(unittest.TestCase):
         with urllib.request.urlopen(self.base + path, timeout=5) as r:
             return r.status, r.headers.get("Content-Type"), r.read()
 
+    def _post(self, path, payload):
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.read()
+
+    def test_held_keys_round_trip(self):
+        self.viewer.step(World(dt=1 / 60))
+        self.assertEqual(self._post("/key", {"keys": ["d", "w"]})[0], 200)
+        self.assertEqual(self.viewer.held(), {"d", "w"})
+        with urllib.request.urlopen(self.base + "/key", timeout=5) as r:
+            self.assertEqual(json.loads(r.read()), ["d", "w"])
+        self._post("/key", {"keys": []})
+        self.assertEqual(self.viewer.held(), set())
+
+    def test_held_keys_lowercased_and_bad_body_ignored(self):
+        self._post("/key", {"keys": ["A"]})
+        self.assertEqual(self.viewer.held(), {"a"})
+        self._post("/key", {"nope": 1})
+        self.assertEqual(self.viewer.held(), set())
+
+    def test_page_offers_the_keys(self):
+        self.viewer.step(World(dt=1 / 60))
+        _, _, body = self._get("/")
+        self.assertIn(b"held.add", body)
+
     def test_no_frame_yet_404s(self):
         self.assertIsNone(self.viewer.frame_bytes())
         try:
