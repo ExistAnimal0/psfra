@@ -19,6 +19,7 @@ from .agents import Agent
 from .camera import Camera
 from .scripts import Script
 from .world import World
+from .viewer import Viewer
 from .evolution import Evolver, EvolveConfig, breed, delta_breed
 
 # ---- 3D engine -----------------------------------------------------------
@@ -41,7 +42,7 @@ __all__ = [
     "REGISTRY", "combine_friction", "combine_restitution", "combine_softness",
     "Circle", "Polygon", "box_verts", "rotate", "Body",
     "collide", "Manifold", "RevoluteJoint", "Thruster", "ThrustCurve",
-    "PID", "MLP", "Agent", "Camera", "Script", "World",
+    "PID", "MLP", "Agent", "Camera", "Script", "World", "Viewer",
     "Evolver", "EvolveConfig", "breed", "delta_breed",
     "qmul", "qrot", "qmat", "qaxis_angle", "qintegrate", "qidentity",
     "Sphere3D", "Box3D", "Body3D", "collide3d", "Manifold3D", "aabb_overlap",

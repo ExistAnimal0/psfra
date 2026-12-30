@@ -1,14 +1,14 @@
 """PSFRA command line.
 
-    python -m psfra demo    [--seed 0] [--frames out.gif]
+    python -m psfra demo    [--seed 0] [--frames out.gif] [--view 8000]
     python -m psfra evolve  [--generations 10] [--pop 100] [--mode breed|delta]
                             [--seed 0] [--out best.npz] [--frames out.gif]
-    python -m psfra script  PATH [--seconds 10] [--frames out.gif]
+    python -m psfra script  PATH [--seconds 10] [--frames out.gif] [--view 8000]
 
     python -m psfra demo3d   [--seed 0] [--frames out.gif]
     python -m psfra evolve3d [--generations 10] [--pop 100] [--mode breed|delta]
                              [--seed 0] [--out best3d.npz] [--frames out.gif]
-    python -m psfra script3d PATH [--seconds 10] [--frames out.gif]
+    python -m psfra script3d PATH [--seconds 10] [--frames out.gif] [--view 8000]
 """
 import argparse
 import sys
@@ -24,6 +24,14 @@ def _save_gif(frames, path, duration_ms=50):
     print(f"wrote {path} ({len(frames)} frames)")
 
 
+def _serve(render, port):
+    """Start the browser preview on `port` and return the Viewer."""
+    from .viewer import Viewer
+    viewer = Viewer(render, port=port)
+    viewer.start()
+    return viewer
+
+
 def cmd_demo(args):
     from .nn import MLP
     from .camera import Camera
@@ -32,17 +40,27 @@ def cmd_demo(args):
     rng = np.random.default_rng(args.seed)
     agent = make_landing_agent(MLP(NN_SIZES, rng=rng).params, rng)
     cam = Camera(x=0.0, y=5.0, zoom=45.0, width=480, height=360)
+    def render(world):
+        cam.follow(agent.body.pos)
+        return cam.render(world)
+
+    viewer = _serve(render, args.view) if args.view else None
     frames = []
 
     def on_step(world):
-        cam.follow(agent.body.pos)
-        frames.append(cam.render(world).copy())
+        img = render(world)
+        if viewer is not None:
+            viewer.step(world)
+        if args.frames:
+            frames.append(img.copy())
 
     score = landing_episode(agent, on_step=on_step)
     print(f"random-brain lander: score {score:.2f}, "
           f"landed at y={agent.body.pos[1]:.2f}")
     if args.frames:
         _save_gif(frames[::2], args.frames)
+    if viewer is not None:
+        viewer.wait()
 
 
 def cmd_evolve(args):
@@ -96,12 +114,23 @@ def cmd_script(args):
     world.add_script(path=args.path)
 
     cam = Camera(x=0.0, y=2.0, zoom=50.0, width=640, height=400)
+    viewer = _serve(cam.render, args.view) if args.view else None
     frames = []
-    world.run(args.seconds, on_step=lambda w: frames.append(cam.render(w).copy())
-              if args.frames else None)
+
+    def on_step(w):
+        img = cam.render(w)
+        if viewer is not None:
+            viewer.step(w)
+        if args.frames:
+            frames.append(img.copy())
+
+    world.run(args.seconds,
+              on_step=on_step if (viewer or args.frames) else None)
     print(f"ran {args.seconds}s of script {args.path}")
     if args.frames:
         _save_gif(frames[::4], args.frames)
+    if viewer is not None:
+        viewer.wait()
 
 
 # ------------------------------------------------------------------ 3D ----
@@ -115,17 +144,27 @@ def cmd_demo3d(args):
     agent = make_landing_agent(MLP(NN_SIZES, rng=rng).params, rng)
     cam = Camera3D(pos=(8.0, -10.0, 6.0), target=(0.0, 0.0, 4.0),
                    width=480, height=360)
+    def render(world):
+        cam.follow(agent.body.pos)
+        return cam.render(world)
+
+    viewer = _serve(render, args.view) if args.view else None
     frames = []
 
     def on_step(world):
-        cam.follow(agent.body.pos)
-        frames.append(cam.render(world).copy())
+        img = render(world)
+        if viewer is not None:
+            viewer.step(world)
+        if args.frames:
+            frames.append(img.copy())
 
     score = landing_episode(agent, on_step=on_step)
     print(f"random-brain 3D lander: score {score:.2f}, "
           f"landed at z={agent.body.pos[2]:.2f}")
     if args.frames:
         _save_gif(frames[::2], args.frames)
+    if viewer is not None:
+        viewer.wait()
 
 
 def cmd_evolve3d(args):
@@ -181,12 +220,23 @@ def cmd_script3d(args):
 
     cam = Camera3D(pos=(7.0, -8.0, 5.0), target=(0.0, 0.0, 2.0),
                    width=640, height=400)
+    viewer = _serve(cam.render, args.view) if args.view else None
     frames = []
-    world.run(args.seconds, on_step=lambda w: frames.append(cam.render(w).copy())
-              if args.frames else None)
+
+    def on_step(w):
+        img = cam.render(w)
+        if viewer is not None:
+            viewer.step(w)
+        if args.frames:
+            frames.append(img.copy())
+
+    world.run(args.seconds,
+              on_step=on_step if (viewer or args.frames) else None)
     print(f"ran {args.seconds}s of script {args.path}")
     if args.frames:
         _save_gif(frames[::4], args.frames)
+    if viewer is not None:
+        viewer.wait()
 
 
 def main(argv=None):
@@ -197,6 +247,7 @@ def main(argv=None):
     d = sub.add_parser("demo", help="random-brain thruster landing demo")
     d.add_argument("--seed", type=int, default=0)
     d.add_argument("--frames", help="save an animated gif")
+    d.add_argument("--view", type=int, help="serve live in a browser on this port")
     d.set_defaults(fn=cmd_demo)
 
     e = sub.add_parser("evolve", help="evolve NN lander brains")
@@ -213,11 +264,13 @@ def main(argv=None):
     s.add_argument("path")
     s.add_argument("--seconds", type=float, default=10.0)
     s.add_argument("--frames", help="save an animated gif")
+    s.add_argument("--view", type=int, help="serve live in a browser on this port")
     s.set_defaults(fn=cmd_script)
 
     d3 = sub.add_parser("demo3d", help="random-brain 3D landing demo")
     d3.add_argument("--seed", type=int, default=0)
     d3.add_argument("--frames", help="save an animated gif")
+    d3.add_argument("--view", type=int, help="serve live in a browser on this port")
     d3.set_defaults(fn=cmd_demo3d)
 
     e3 = sub.add_parser("evolve3d", help="evolve 3D NN lander brains")
@@ -234,6 +287,7 @@ def main(argv=None):
     s3.add_argument("path")
     s3.add_argument("--seconds", type=float, default=10.0)
     s3.add_argument("--frames", help="save an animated gif")
+    s3.add_argument("--view", type=int, help="serve live in a browser on this port")
     s3.set_defaults(fn=cmd_script3d)
 
     args = p.parse_args(argv)

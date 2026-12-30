@@ -18,7 +18,7 @@ bodies ── materials (grip, deformation) ── joints (arms, motors, limits)
 
 ```bash
 cd /home/joao/Projects/psfra
-PY=/home/joao/Projects/.venv/bin/python
+PY=/home/joao/Projects/.venv/bin/python   # or any python3 with numpy + Pillow
 
 $PY -m psfra demo --frames demo.gif                 # random-brain lander
 $PY -m psfra evolve --generations 10 --frames r.gif # evolved landers
@@ -29,8 +29,48 @@ $PY -m psfra demo3d --frames demo3d.gif             # 3D random-brain lander
 $PY -m psfra evolve3d --generations 10 --frames r3d.gif
 $PY -m psfra script3d my_3d_script.py               # 3D world + script
 
-$PY -m unittest discover -s tests                   # 70 tests (2D + 3D)
+$PY -m psfra script examples/pid_thruster.py --view 8000  # watch it live
+
+$PY -m unittest discover -s tests                   # 79 tests (2D + 3D + viewer)
 ```
+
+## Live preview
+
+There is no window-manager GUI. `psfra/viewer.py` serves a running world to a
+browser as an MJPEG stream, using only the stdlib (`http.server`) — so it works
+over ssh, on a headless box, or inside a container.
+
+```bash
+$PY -m psfra script my_script.py --view 8000      # 2D
+$PY -m psfra script3d my_script.py --view 8000    # 3D
+$PY -m psfra demo --view 8000                     # lander, camera follows it
+$PY -m psfra demo3d --view 8000
+```
+
+Open `http://127.0.0.1:8000/`. The run keeps serving its final frame until
+Ctrl-C. `--frames` still writes the GIF; both can be used together.
+
+From library code the viewer hangs on the same `on_step` hook the cameras use:
+
+```python
+from psfra import Camera, Viewer, World
+
+world = World()
+world.add_ground()
+world.add_box(1.0, 1.0, pos=(0.0, 3.0))
+cam = Camera(width=640, height=400)
+
+with Viewer(cam.render) as view:      # prints the URL
+    world.run(10.0, on_step=view.step)
+    view.wait()                       # hold the last frame until Ctrl-C
+```
+
+`Viewer(render, host="127.0.0.1", port=8000, fps=12, quality=80)` takes any
+callable that returns a PIL image — wrap `cam.follow` in it to track a body.
+Endpoints: `/` (page), `/stream` (MJPEG), `/latest` (one JPEG), `/info` (JSON:
+frames, time, bodies). `port=0` picks a free port. Nothing in the solver is
+touched; the simulation runs in the main thread and the HTTP thread only reads
+the newest frame.
 
 ## Library use
 
@@ -169,6 +209,7 @@ psfra/control.py     PID
 psfra/nn.py          flat-genome MLP (tanh), mutate/save/load
 psfra/agents.py      body + NN + actuators, obs/act loop
 psfra/camera.py      PIL software renderer
+psfra/viewer.py      live browser preview (stdlib http.server, MJPEG)
 psfra/scripts.py     exec'd python with imports, setup/step hooks
 psfra/world.py       the step loop (thrusters → motors → solve → integrate)
 psfra/evolution.py   breed + delta operators, Evolver
