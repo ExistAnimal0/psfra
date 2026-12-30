@@ -15,6 +15,7 @@ from psfra.thrusters import Thruster, ThrustCurve
 
 
 def setup(world):
+    world.add_ground()
     body = Body(Polygon(box_verts(0.8, 0.8)), material=WOOD,
                 pos=(4.0, 0.4), name="pid_lander")
     world.add_body(body)

@@ -186,6 +186,9 @@ cv2 — whatever's installed):
 world.add_script(path="my_script.py")
 ```
 
+A script owns its world: `setup` builds the ground and bodies. The CLI
+`script`/`script3d` commands start from an **empty** world and add nothing
+for you — call `world.add_ground()` in `setup` if you need one.
 ### Evolution
 
 `Evolver(make_agent, episode, nn_sizes, cfg)` runs generations of:
@@ -202,6 +205,24 @@ world.add_script(path="my_script.py")
 (`make_landing_agent`, `landing_episode`) as templates — the evolver is
 dimension-agnostic, so the same operators train 2D and 3D brains.
 
+## Contact depth
+
+Resting bodies sink to their material's slop — `0.005 + 0.05 * deformation`
+metres — and never past it. Soft pairs like foam visibly compress; rigid
+pairs stay within 5 mm.
+
+A deeper overlap cannot be fixed by impulses: the normal impulse is clamped
+at zero, so a body that ends up inside another stays there and drifts
+through it. Both worlds therefore run `repair_overlaps` after position
+integration — it re-detects only pairs past 8 cm of overlap, pushes them
+apart along the current normal weighted by inverse mass, leaves jointed
+pairs to their joints, and leaves anything under the slop untouched.
+
+True tunnelling is still possible when a step moves a body further than the
+shape it is hitting (0.5 m at 60 m/s through a 0.4 m wall): the body passes
+through rather than staying embedded. Swept/continuous collision detection
+is on the roadmap.
+
 ## Layout
 
 ```
@@ -209,7 +230,8 @@ psfra/materials.py   grip, bounce, density, deformation + presets
 psfra/shapes.py      Circle, Polygon (CCW, centred), geometry helpers
 psfra/bodies.py      rigid body state, mass from density, forces
 psfra/collision.py   circle/polygon SAT + clipping manifolds
-psfra/solver.py      sequential impulses, Coulomb friction, soft contacts
+psfra/solver.py      sequential impulses, Coulomb friction, soft contacts,
+                     deep-overlap repair
 psfra/joints.py      revolute joints, PD motors, limits
 psfra/thrusters.py   ThrustCurve + Thruster (rpm setpoint → force)
 psfra/control.py     PID
@@ -226,7 +248,7 @@ psfra/quat3.py       quaternion helpers (Hamilton, rotate, integrate)
 psfra/shapes3d.py    Sphere3D, Box3D (mass properties, faces)
 psfra/bodies3d.py    rigid body with quaternion orientation
 psfra/collision3d.py sphere/box/box: 15-axis SAT + face clipping
-psfra/solver3d.py    3D sequential impulses, friction cone
+psfra/solver3d.py    3D sequential impulses, friction cone, deep-overlap repair
 psfra/joints3d.py    ball + revolute (alignment, motor, limits)
 psfra/thrusters3d.py Thruster3D
 psfra/camera3d.py    perspective renderer (painter's algorithm)

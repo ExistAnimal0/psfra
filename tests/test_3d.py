@@ -373,5 +373,30 @@ class TestTask3D(unittest.TestCase):
         self.assertGreater(lander.pos[2], 4.0)
 
 
+class TestDeepOverlap3D(unittest.TestCase):
+    def test_embedded_sphere_is_pushed_out_of_a_box(self):
+        w = World3D(gravity=(0.0, 0.0, 0.0), dt=1 / 120)  # isolate the repair
+        box = w.add_box((2.0, 2.0, 2.0), pos=(0.0, 0.0, 0.0), static=True,
+                        name="box")
+        sph = w.add_sphere(0.5, pos=(0.3, 0.2, 0.1), name="sph")
+        w.run(0.4)
+
+        m = collide3d(box, sph)
+        pen = 0.0 if m is None else max(float(p) for p in m.penetration)
+        self.assertLess(pen, 0.02)
+        self.assertGreater(np.linalg.norm(sph.pos), 1.4)   # clear of the faces
+
+    def test_heavy_box_stack_stays_within_slop(self):
+        from psfra.materials import STEEL
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        for i in range(5):
+            w.add_box((1.0, 1.0, 1.0), pos=(0.0, 0.0, 0.52 + i * 1.02),
+                      material=STEEL)
+        w.run(3.0)
+        zs = sorted(b.pos[2] for b in w.bodies if b.dynamic)
+        self.assertGreater(min(np.diff(zs)), 0.98)
+
+
 if __name__ == "__main__":
     unittest.main()

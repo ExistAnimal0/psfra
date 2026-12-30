@@ -4,10 +4,16 @@ Mirrors the 2D solver: per-contact normal + two tangents, accumulated
 impulse clamping, Coulomb friction with a proper cone (the tangential
 impulse vector is scaled when its magnitude exceeds mu * lambda_n), and
 deformation-aware Baumgarte bias so soft materials sink instead of bouncing.
+
+`repair_overlaps` handles the case the velocity solver cannot: a body that
+has ended up deeply inside another. The normal impulse is clamped at zero,
+so nothing there can push it out — it stays embedded and drifts through.
 """
 import numpy as np
 
-from .materials import combine_friction, combine_restitution, combine_softness
+from .collision3d import collide
+from .materials import (combine_friction, combine_restitution,
+                        combine_softness)
 
 
 def rel_vel(a, b, rA, rB):
@@ -37,7 +43,7 @@ def _eff_mass(a, b, rA, rB, u):
 class ContactPoint3D:
     __slots__ = ("a", "b", "p", "n", "t1", "t2", "rA", "rB", "pen",
                  "lam_n", "lam_t1", "lam_t2", "mu", "bias",
-                 "k_n", "k_t1", "k_t2")
+                 "k_n", "k_t1", "k_t2", "slop")
 
     def __init__(self, a, b, p, n, pen, h):
         self.a = a
@@ -58,6 +64,7 @@ class ContactPoint3D:
         soft = combine_softness(a.material, b.material)
         beta = 0.2 * (1.0 - 0.65 * soft)
         slop = 0.005 + 0.05 * soft
+        self.slop = slop
 
         vn0 = float(rel_vel(a, b, self.rA, self.rB) @ self.n)
         bias = (beta / h) * max(0.0, pen - slop)
@@ -113,3 +120,42 @@ def solve_contacts(points, iterations=10):
     for _ in range(iterations):
         for cp in points:
             cp.solve()
+
+
+REPAIR_PEN = 0.08   # metres of overlap before a pair is repaired
+
+
+def repair_overlaps(points, joints, min_pen=REPAIR_PEN, iterations=3):
+    """Push apart pairs that are deeply embedded in each other.
+
+    Runs after position integration, where the velocity solver has already
+    had its chance. Pairs are re-detected so the normal is current; overlap
+    below the pair's material slop is left alone, so resting contacts are
+    untouched and soft bodies keep sinking; jointed pairs are skipped, since
+    their joints govern them. Correction is weighted by inverse mass, so
+    static bodies do not move.
+    """
+    joined = {(id(j.a), id(j.b)) for j in joints}
+    deep = {}
+    for cp in points:
+        if cp.pen > min_pen:
+            deep[(id(cp.a), id(cp.b))] = (cp.a, cp.b)
+
+    for key, (a, b) in deep.items():
+        if key in joined or (not a.dynamic and not b.dynamic):
+            continue
+        slop = 0.005 + 0.05 * combine_softness(a.material, b.material)
+        total = a.inv_mass + b.inv_mass
+        if total <= 0.0:
+            continue
+        for _ in range(iterations):
+            m = collide(a, b)
+            if m is None or len(m) == 0:
+                break
+            idx = int(np.argmax(m.penetration))
+            pen = float(m.penetration[idx])
+            if pen <= slop:
+                break
+            shift = m.normals[idx] * ((pen - slop) / total)
+            a.pos -= shift * a.inv_mass
+            b.pos += shift * b.inv_mass

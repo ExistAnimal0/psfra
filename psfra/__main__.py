@@ -107,12 +107,9 @@ def cmd_evolve(args):
 def cmd_script(args):
     from .world import World
     from .camera import Camera
-    from .materials import RUBBER
 
+    # the script owns the world; nothing is pre-seeded
     world = World()
-    world.add_ground()
-    world.add_box(1.0, 1.0, pos=(-2.0, 3.0), material=RUBBER, name="box_a")
-    world.add_circle(0.5, pos=(2.0, 4.0), material=RUBBER, name="ball")
     world.add_script(path=args.path)
 
     cam = Camera(x=0.0, y=2.0, zoom=50.0, width=640, height=400)
@@ -212,13 +209,9 @@ def cmd_evolve3d(args):
 def cmd_script3d(args):
     from .world3d import World3D
     from .camera3d import Camera3D
-    from .materials import RUBBER
 
+    # the script owns the world; nothing is pre-seeded
     world = World3D()
-    world.add_ground()
-    world.add_box((1.0, 1.0, 1.0), pos=(-2.0, 0.0, 3.0), material=RUBBER,
-                  name="box_a")
-    world.add_sphere(0.5, pos=(2.0, 0.0, 4.0), material=RUBBER, name="ball")
     world.add_script(path=args.path)
 
     cam = Camera3D(pos=(7.0, -8.0, 5.0), target=(0.0, 0.0, 2.0),

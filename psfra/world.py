@@ -6,7 +6,7 @@ import numpy as np
 from .bodies import Body
 from .shapes import Circle, Polygon, box_verts
 from .collision import collide
-from .solver import ContactPoint, solve_contacts
+from .solver import ContactPoint, repair_overlaps, solve_contacts
 from .joints import RevoluteJoint
 from .thrusters import Thruster
 from .scripts import Script
@@ -107,6 +107,10 @@ class World:
             b.pos = b.pos + h * b.vel
             b.angle = b.angle + h * b.omega
             b.clear_forces()
+
+        # the velocity solver cannot separate bodies that are deeply embedded
+        # in each other, so repair those pairs after integrating
+        repair_overlaps(self.contacts, self.joints)
 
     def _detect(self, h):
         pts = []

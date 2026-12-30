@@ -14,7 +14,7 @@ from .collision3d import aabb_overlap, collide
 from .joints3d import BallJoint3D, RevoluteJoint3D
 from .quat3 import qintegrate
 from .shapes3d import Box3D, Sphere3D
-from .solver3d import ContactPoint3D, solve_contacts
+from .solver3d import ContactPoint3D, repair_overlaps, solve_contacts
 from .thrusters3d import Thruster3D
 from .scripts import Script
 
@@ -126,6 +126,10 @@ class World3D:
             b._update_inertia()
             b.force[:] = 0.0
             b.torque[:] = 0.0
+
+        # the velocity solver cannot separate bodies that are deeply embedded
+        # in each other, so repair those pairs after integrating
+        repair_overlaps(self.contacts, self.joints)
 
     def _detect(self, h):
         pts = []

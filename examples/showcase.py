@@ -54,7 +54,7 @@ def setup(world):
                          material=STEEL, name="post")
     arm1 = world.add_box(0.22, 1.8, pos=(0.9, 3.25), material=STEEL,
                          name="arm1")
-    arm2 = world.add_box(0.20, 1.4, pos=(0.9, 2.15), material=WOOD,
+    arm2 = world.add_box(0.20, 1.4, pos=(0.9, 1.65), material=WOOD,
                          name="arm2")
     world.arm1 = world.add_joint(post, arm1, anchor=(0.9, 4.15),
                                  motor={"kp": 60.0, "kd": 6.0,

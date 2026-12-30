@@ -156,3 +156,65 @@ class TestRealtimePacing(unittest.TestCase):
                realtime=True)
         self.assertGreater(len(seen), 0)
         self.assertEqual(sorted(seen), seen)  # monotonic, one per step
+
+
+def _worst_penetration(w):
+    """Largest overlap among pairs involving a movable body, in metres."""
+    from psfra import collide
+    worst = 0.0
+    for i, a in enumerate(w.bodies):
+        for b in w.bodies[i + 1:]:
+            if a.is_static and b.is_static:
+                continue
+            m = collide(a, b)
+            if m is None:
+                continue
+            worst = max(worst, max(float(pen) for _, pen in m.points))
+    return worst
+
+
+class TestDeepOverlap(unittest.TestCase):
+    def test_embedded_body_is_pushed_out(self):
+        w = World(gravity=(0.0, 0.0), dt=1 / 120)   # isolate the contact fix
+        w.add_box(0.4, 3.0, pos=(4.0, 1.5), static=True, name="wall")
+        body = w.add_box(0.6, 0.6, pos=(4.3, 1.5), name="embedded")  # 0.2 deep
+        w.run(0.3)
+        self.assertLess(_worst_penetration(w), 0.02)
+
+    def test_deep_overlap_resolves_within_one_step(self):
+        w = World(gravity=(0.0, 0.0), dt=1 / 120)
+        w.add_box(0.4, 3.0, pos=(4.0, 1.5), static=True, name="wall")
+        body = w.add_box(0.6, 0.6, pos=(4.3, 1.5), name="embedded")
+        w.step()
+        self.assertLess(_worst_penetration(w), 0.2)   # not left embedded
+
+    def test_fast_body_is_not_left_inside_the_wall(self):
+        from psfra.materials import RUBBER
+        w = World(dt=1 / 120)
+        w.add_ground()
+        w.add_box(0.4, 3.0, pos=(4.0, 1.5), static=True, name="wall")
+        bullet = w.add_box(0.6, 0.6, pos=(0.0, 1.0), material=RUBBER,
+                           name="bullet")
+        bullet.vel = np.array([60.0, 0.0])   # 0.5 m per step through a 0.4 m wall
+        w.run(0.6)
+        self.assertLess(_worst_penetration(w), 0.02)
+
+    def test_heavy_stack_stays_within_slop(self):
+        from psfra.materials import STEEL
+        w = World(dt=1 / 120)
+        w.add_ground()
+        for i in range(6):
+            w.add_box(1.0, 1.0, pos=(0.0, 0.5 + i * 1.02), material=STEEL)
+        w.run(3.0)
+        ys = sorted(b.pos[1] for b in w.bodies if not b.is_static)
+        gaps = np.diff(ys)
+        self.assertGreater(min(gaps), 0.98)   # overlap under 2 cm
+
+    def test_soft_pair_still_sinks(self):
+        from psfra.materials import FOAM
+        w = World(dt=1 / 120)
+        w.add_ground()
+        foam = w.add_box(1.0, 1.0, pos=(0.0, 2.0), material=FOAM)
+        w.run(2.0)
+        # foam is meant to sink in: its centre ends below the resting height
+        self.assertLess(foam.pos[1], 0.5)

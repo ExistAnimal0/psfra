@@ -2,10 +2,16 @@
 
 Deformation-aware: soft material pairs get a lower Baumgarte beta and a
 larger slop, so squishy bodies visibly sink in instead of bouncing apart.
+
+`repair_overlaps` handles the case the velocity solver cannot: a body that
+has ended up deeply inside another. The normal impulse is clamped at zero,
+so nothing there can push it out — it stays embedded and drifts through.
 """
 import numpy as np
 
-from .materials import combine_friction, combine_restitution, combine_softness
+from .collision import collide
+from .materials import (combine_friction, combine_restitution,
+                        combine_softness)
 
 
 def _cross_w(w, r):
@@ -22,7 +28,7 @@ def rel_vel(a, b, rA, rB):
 
 class ContactPoint:
     __slots__ = ("a", "b", "p", "n", "t", "rA", "rB", "pen",
-                 "lam_n", "lam_t", "mu", "bias")
+                 "lam_n", "lam_t", "mu", "bias", "slop")
 
     def __init__(self, a, b, p, n, pen, h):
         self.a = a
@@ -41,6 +47,7 @@ class ContactPoint:
         soft = combine_softness(a.material, b.material)
         beta = 0.2 * (1.0 - 0.65 * soft)
         slop = 0.005 + 0.05 * soft
+        self.slop = slop
 
         vrel = rel_vel(a, b, self.rA, self.rB)
         vn0 = float(np.dot(vrel, n))
@@ -96,3 +103,41 @@ def solve_contacts(points, iterations=10):
     for _ in range(iterations):
         for cp in points:
             cp.solve()
+
+
+REPAIR_PEN = 0.08   # metres of overlap before a pair is repaired
+
+
+def repair_overlaps(points, joints, min_pen=REPAIR_PEN, iterations=3):
+    """Push apart pairs that are deeply embedded in each other.
+
+    Runs after position integration, where the velocity solver has already
+    had its chance. Pairs are re-detected so the normal is current; overlap
+    below the pair's material slop is left alone, so resting contacts are
+    untouched and soft bodies keep sinking; jointed pairs are skipped, since
+    their joints govern them. Correction is weighted by inverse mass, so
+    static bodies do not move.
+    """
+    joined = {(id(j.a), id(j.b)) for j in joints}
+    deep = {}
+    for cp in points:
+        if cp.pen > min_pen:
+            deep[(id(cp.a), id(cp.b))] = (cp.a, cp.b)
+
+    for key, (a, b) in deep.items():
+        if key in joined or (a.is_static and b.is_static):
+            continue
+        slop = 0.005 + 0.05 * combine_softness(a.material, b.material)
+        total = a.inv_mass + b.inv_mass
+        if total <= 0.0:
+            continue
+        for _ in range(iterations):
+            m = collide(a, b)
+            if m is None:
+                break
+            pen = max(float(p) for _, p in m.points)
+            if pen <= slop:
+                break
+            shift = m.normal * ((pen - slop) / total)
+            a.pos -= shift * a.inv_mass
+            b.pos += shift * b.inv_mass
