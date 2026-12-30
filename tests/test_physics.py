@@ -119,3 +119,40 @@ class TestJoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestRealtimePacing(unittest.TestCase):
+    def test_run_realtime_paces_to_wall_clock(self):
+        import time
+
+        w = World(dt=1 / 60)
+        w.add_ground()
+        w.add_box(1.0, 1.0, pos=(0.0, 3.0))
+        t0 = time.monotonic()
+        w.run(0.5, realtime=True)
+        elapsed = time.monotonic() - t0
+        self.assertGreaterEqual(elapsed, 0.40)   # slept, not raced ahead
+        self.assertLess(elapsed, 3.0)
+        self.assertAlmostEqual(w.time, 0.5, places=6)
+
+    def test_default_run_still_races_ahead(self):
+        import time
+
+        w = World(dt=1 / 60)
+        w.add_ground()
+        w.add_box(1.0, 1.0, pos=(0.0, 3.0))
+        t0 = time.monotonic()
+        w.run(2.0)
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertAlmostEqual(w.time, 2.0, places=6)
+
+    def test_on_step_still_called_in_realtime(self):
+        from psfra import World3D
+
+        seen = []
+        w3 = World3D(dt=1 / 60)
+        w3.add_ground()
+        w3.add_box((1.0, 1.0, 1.0), pos=(0.0, 0.0, 3.0))
+        w3.run(0.2, on_step=lambda world: seen.append(world.time),
+               realtime=True)
+        self.assertGreater(len(seen), 0)
+        self.assertEqual(sorted(seen), seen)  # monotonic, one per step

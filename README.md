@@ -29,9 +29,10 @@ $PY -m psfra demo3d --frames demo3d.gif             # 3D random-brain lander
 $PY -m psfra evolve3d --generations 10 --frames r3d.gif
 $PY -m psfra script3d my_3d_script.py               # 3D world + script
 
-$PY -m psfra script examples/pid_thruster.py --view 8000  # watch it live
+$PY -m psfra script examples/pid_thruster.py --view 8000      # watch it live
+$PY -m psfra script examples/showcase.py --realtime --view 8000  # a busy scene
 
-$PY -m unittest discover -s tests                   # 79 tests (2D + 3D + viewer)
+$PY -m unittest discover -s tests                   # 82 tests (2D + 3D + viewer)
 ```
 
 ## Live preview
@@ -41,14 +42,20 @@ browser as an MJPEG stream, using only the stdlib (`http.server`) — so it work
 over ssh, on a headless box, or inside a container.
 
 ```bash
-$PY -m psfra script my_script.py --view 8000      # 2D
-$PY -m psfra script3d my_script.py --view 8000    # 3D
-$PY -m psfra demo --view 8000                     # lander, camera follows it
-$PY -m psfra demo3d --view 8000
+$PY -m psfra script examples/showcase.py --realtime --view 8000
 ```
+
+That scene is the one worth watching: a supported ramp feeding balls and blocks
+of mixed materials into a pit, a two-link servo arm sweeping overhead, a PID
+hover, and a hopper dropping a new body every few seconds.
 
 Open `http://127.0.0.1:8000/`. The run keeps serving its final frame until
 Ctrl-C. `--frames` still writes the GIF; both can be used together.
+
+**`--realtime` matters for viewing.** By default `World.run` burns through
+simulation time as fast as the CPU allows, so a live stream settles within a
+second. `--realtime` paces the loop to wall-clock (`World.run(seconds,
+realtime=True)`), which is what makes it watchable.
 
 From library code the viewer hangs on the same `on_step` hook the cameras use:
 

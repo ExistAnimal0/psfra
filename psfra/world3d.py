@@ -5,6 +5,8 @@ unchanged. Substep order: thrusters/joints add forces, velocities
 integrate, contacts are detected and solved, joints solve, positions and
 orientations integrate.
 """
+import time
+
 import numpy as np
 
 from .bodies3d import Body3D
@@ -147,12 +149,27 @@ class World3D:
                         float(m.penetration[idx]), h))
         return pts
 
-    def run(self, seconds, on_step=None):
+    def run(self, seconds, on_step=None, realtime=False):
+        """Advance `seconds` of simulation time.
+
+        realtime=True paces the loop to wall-clock time, so a world can be
+        watched live instead of racing through the simulation.
+        """
         end = self.time + float(seconds)
+        if not realtime:
+            while self.time < end - 1e-9:
+                self.step()
+                if on_step is not None:
+                    on_step(self)
+            return
         while self.time < end - 1e-9:
+            start = time.monotonic()
             self.step()
             if on_step is not None:
                 on_step(self)
+            gap = self.dt - (time.monotonic() - start)
+            if gap > 0:
+                time.sleep(gap)
 
     # ---- queries ---------------------------------------------------------
     def bodies_near(self, point, radius):

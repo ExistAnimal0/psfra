@@ -4,11 +4,13 @@
     python -m psfra evolve  [--generations 10] [--pop 100] [--mode breed|delta]
                             [--seed 0] [--out best.npz] [--frames out.gif]
     python -m psfra script  PATH [--seconds 10] [--frames out.gif] [--view 8000]
+                            [--realtime]
 
     python -m psfra demo3d   [--seed 0] [--frames out.gif]
     python -m psfra evolve3d [--generations 10] [--pop 100] [--mode breed|delta]
                              [--seed 0] [--out best3d.npz] [--frames out.gif]
     python -m psfra script3d PATH [--seconds 10] [--frames out.gif] [--view 8000]
+                             [--realtime]
 """
 import argparse
 import sys
@@ -125,7 +127,8 @@ def cmd_script(args):
             frames.append(img.copy())
 
     world.run(args.seconds,
-              on_step=on_step if (viewer or args.frames) else None)
+              on_step=on_step if (viewer or args.frames) else None,
+              realtime=args.realtime)
     print(f"ran {args.seconds}s of script {args.path}")
     if args.frames:
         _save_gif(frames[::4], args.frames)
@@ -231,7 +234,8 @@ def cmd_script3d(args):
             frames.append(img.copy())
 
     world.run(args.seconds,
-              on_step=on_step if (viewer or args.frames) else None)
+              on_step=on_step if (viewer or args.frames) else None,
+              realtime=args.realtime)
     print(f"ran {args.seconds}s of script {args.path}")
     if args.frames:
         _save_gif(frames[::4], args.frames)
@@ -265,6 +269,8 @@ def main(argv=None):
     s.add_argument("--seconds", type=float, default=10.0)
     s.add_argument("--frames", help="save an animated gif")
     s.add_argument("--view", type=int, help="serve live in a browser on this port")
+    s.add_argument("--realtime", action="store_true",
+                   help="pace the loop to wall-clock time (watchable)")
     s.set_defaults(fn=cmd_script)
 
     d3 = sub.add_parser("demo3d", help="random-brain 3D landing demo")
@@ -288,6 +294,8 @@ def main(argv=None):
     s3.add_argument("--seconds", type=float, default=10.0)
     s3.add_argument("--frames", help="save an animated gif")
     s3.add_argument("--view", type=int, help="serve live in a browser on this port")
+    s3.add_argument("--realtime", action="store_true",
+                   help="pace the loop to wall-clock time (watchable)")
     s3.set_defaults(fn=cmd_script3d)
 
     args = p.parse_args(argv)
