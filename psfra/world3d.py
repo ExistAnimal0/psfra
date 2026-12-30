@@ -30,6 +30,9 @@ class World3D:
         self.dt = float(dt)
         self.ccd = bool(ccd)
         self.ccd_substeps = int(ccd_substeps)
+        # contact solver iterations; a script may lower these to trade solver
+        # quality for pacing on a crowded world
+        self.iterations = 10
         self.time = 0.0
         self.bodies = []
         self.joints = []
@@ -119,8 +122,9 @@ class World3D:
             return n
         return min(self.ccd_substeps, int(math.ceil(worst)))
 
-    def step(self, dt=None, iterations=10):
+    def step(self, dt=None, iterations=None):
         dt = self.dt if dt is None else float(dt)
+        iterations = self.iterations if iterations is None else int(iterations)
         for ag in self.agents:
             if not ag.done:
                 ag.act(self)
