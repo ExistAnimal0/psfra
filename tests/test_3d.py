@@ -1,0 +1,377 @@
+"""Tests for the 3D engine: quaternions, shapes, collision, solver,
+joints, thrusters, camera, and the landing task."""
+import unittest
+
+import numpy as np
+
+from psfra import (World3D, Body3D, Box3D, Sphere3D, collide3d,
+                   BallJoint3D, RevoluteJoint3D, Thruster3D, ThrustCurve,
+                   Camera3D, qaxis_angle, qrot, qmat, qintegrate, qidentity)
+from psfra.materials import RUBBER, WOOD, ICE
+from psfra.tasks3d import NN_SIZES, make_landing_agent, landing_episode, obs3d
+from psfra.nn import MLP
+
+
+class TestQuat(unittest.TestCase):
+    def test_qrot_90deg_about_z(self):
+        q = qaxis_angle((0, 0, 1), np.pi / 2)
+        v = qrot(q, np.array([1.0, 0.0, 0.0]))
+        np.testing.assert_allclose(v, [0, 1, 0], atol=1e-12)
+
+    def test_qrot_batch(self):
+        q = qaxis_angle((0, 0, 1), np.pi / 2)
+        vs = np.array([[1.0, 0, 0], [0, 1.0, 0]])
+        out = qrot(q, vs)
+        np.testing.assert_allclose(out, [[0, 1, 0], [-1, 0, 0]], atol=1e-12)
+
+    def test_qmat_matches_qrot(self):
+        q = qaxis_angle((0.3, -0.5, 1.0), 0.7)
+        R = qmat(q)
+        v = np.array([1.0, 2.0, -3.0])
+        np.testing.assert_allclose(R @ v, qrot(q, v), atol=1e-12)
+
+    def test_qintegrate_preserves_norm(self):
+        q = qidentity()
+        omega = np.array([1.0, -2.0, 0.5])
+        for _ in range(200):
+            q = qintegrate(q, omega, 1 / 120)
+        self.assertAlmostEqual(float(np.linalg.norm(q)), 1.0, places=10)
+
+    def test_qintegrate_rotates_vector(self):
+        q = qidentity()
+        omega = np.array([0.0, 0.0, 1.0])
+        v = np.array([1.0, 0.0, 0.0])
+        for _ in range(120):  # one second -> 1 rad about z
+            q = qintegrate(q, omega, 1 / 120)
+        # first-order integration: allow the O(dt) discretisation error
+        np.testing.assert_allclose(qrot(q, v), [np.cos(1), np.sin(1), 0],
+                                   atol=0.02)
+
+
+class TestShapes(unittest.TestCase):
+    def test_box_mass_and_inertia(self):
+        b = Box3D((2.0, 1.0, 1.0), density=3.0)
+        self.assertAlmostEqual(b.mass, 6.0)
+        # Ix = m/12 (h^2 + d^2) = 6/12 * 2 = 1
+        self.assertAlmostEqual(b.inertia[0], 1.0)
+
+    def test_box_face_normals_outward(self):
+        b = Box3D((1.0, 2.0, 3.0))
+        verts = b.world_verts(np.zeros(3), qidentity())
+        normals = b.face_normals_world(qidentity())
+        for fi, (idxs, _, _) in enumerate(b.faces):
+            center = verts[idxs].mean(axis=0)
+            self.assertGreater(float(normals[fi] @ center), 0.0)
+
+    def test_box_face_winding_ccw(self):
+        b = Box3D((1.0, 1.0, 1.0))
+        verts = b.world_verts(np.zeros(3), qidentity())
+        normals = b.face_normals_world(qidentity())
+        for fi, (idxs, _, _) in enumerate(b.faces):
+            p = verts[idxs]
+            n = np.cross(p[1] - p[0], p[2] - p[1])
+            self.assertGreater(float(n @ normals[fi]), 0.0)
+
+    def test_sphere_mass(self):
+        s = Sphere3D(1.0, density=1.0)
+        self.assertAlmostEqual(s.mass, 4.0 / 3.0 * np.pi)
+
+
+class TestCollision(unittest.TestCase):
+    def _world(self):
+        return World3D(dt=1 / 120)
+
+    def test_sphere_sphere_touching(self):
+        w = self._world()
+        a = w.add_sphere(0.5, pos=(0, 0, 0))
+        b = w.add_sphere(0.5, pos=(0.8, 0, 0))
+        m = collide3d(a, b)
+        self.assertIsNotNone(m)
+        self.assertGreater(m.penetration[0], 0.0)
+        # normal points a -> b (+x)
+        self.assertGreater(m.normals[0][0], 0.99)
+
+    def test_sphere_box_outside(self):
+        w = self._world()
+        s = w.add_sphere(0.5, pos=(0, 0, 2))
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        self.assertIsNone(collide3d(s, b))
+
+    def test_sphere_box_penetrating(self):
+        w = self._world()
+        s = w.add_sphere(0.5, pos=(0, 0, 0.7))
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        m = collide3d(b, s)  # box A, sphere B
+        self.assertIsNotNone(m)
+        # normal box -> sphere is +z; manifold a->b must be +z
+        self.assertGreater(m.normals[0][2], 0.99)
+        self.assertAlmostEqual(m.penetration[0], 0.5 - 0.2, places=6)
+
+    def test_sphere_inside_box(self):
+        w = self._world()
+        s = w.add_sphere(0.3, pos=(0.4, 0, 0))  # inside the unit box
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        m = collide3d(s, b)
+        self.assertIsNotNone(m)
+        self.assertGreater(m.penetration[0], 0.0)
+
+    def test_box_box_separated(self):
+        w = self._world()
+        a = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        b = w.add_box((1, 1, 1), pos=(3, 0, 0))
+        self.assertIsNone(collide3d(a, b))
+
+    def test_box_box_face_contact(self):
+        w = self._world()
+        a = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0.9))  # 0.1 overlap
+        m = collide3d(a, b)
+        self.assertIsNotNone(m)
+        self.assertGreater(m.normals[0][2], 0.99)  # a -> b is +z
+        self.assertAlmostEqual(m.penetration[0], 0.1, places=6)
+        self.assertGreaterEqual(len(m), 1)
+
+    def test_rotated_box_box(self):
+        w = self._world()
+        a = w.add_box((1, 1, 1), pos=(0, 0, 0))
+        q = qaxis_angle((1, 0, 0), 0.3)
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0.85), orient=q)
+        m = collide3d(a, b)
+        self.assertIsNotNone(m)
+        self.assertGreater(m.normals[0][2], 0.9)
+
+
+class TestWorld3D(unittest.TestCase):
+    def test_sphere_settles_on_ground(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        s = w.add_sphere(0.5, pos=(0, 0, 5))
+        for _ in range(120 * 5):
+            w.step()
+        self.assertAlmostEqual(s.pos[2], 0.5, delta=0.02)
+        self.assertLess(float(np.linalg.norm(s.vel)), 0.05)
+
+    def test_box_stack_settles(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        b1 = w.add_box((1, 1, 1), pos=(0, 0, 0.5))
+        b2 = w.add_box((1, 1, 1), pos=(0, 0, 1.5))
+        b3 = w.add_box((1, 1, 1), pos=(0, 0, 2.5))
+        for _ in range(120 * 6):
+            w.step()
+        self.assertAlmostEqual(b1.pos[2], 0.5, delta=0.03)
+        self.assertAlmostEqual(b2.pos[2], 1.5, delta=0.05)
+        self.assertAlmostEqual(b3.pos[2], 2.5, delta=0.08)
+
+    def test_tilted_box_settles_flat(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        q = qaxis_angle((1, 0.3, 0.2), 0.4)
+        b = w.add_box((1, 1, 1), pos=(0, 0, 3), orient=q, material=WOOD)
+        for _ in range(120 * 6):
+            w.step()
+        self.assertAlmostEqual(b.pos[2], 0.5, delta=0.05)
+        up = qrot(b.orient, np.array([0, 0, 1.0]))
+        self.assertGreater(up[2], 0.95)
+
+    def test_sphere_rests_on_box(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        w.add_box((2, 2, 1), pos=(0, 0, 0.5), static=True)
+        s = w.add_sphere(0.4, pos=(0.1, 0, 3))
+        for _ in range(120 * 5):
+            w.step()
+        self.assertAlmostEqual(s.pos[2], 1.4, delta=0.05)
+
+    def test_friction_stops_sliding_box(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0.5), material=RUBBER)
+        b.vel = np.array([5.0, 0.0, 0.0])
+        for _ in range(120 * 4):
+            w.step()
+        self.assertLess(abs(b.vel[0]), 0.05)
+        self.assertGreater(b.pos[0], 0.5)  # it did slide
+
+    def test_ice_is_slippery(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        b = w.add_box((1, 1, 1), pos=(0, 0, 0.5), material=ICE)
+        b.vel = np.array([5.0, 0.0, 0.0])
+        for _ in range(120 * 2):
+            w.step()
+        self.assertGreater(b.vel[0], 2.0)  # barely slowed
+
+    def test_static_body_immune(self):
+        w = World3D(dt=1 / 120)
+        g = w.add_ground()
+        g_pos = g.pos.copy()
+        w.add_sphere(0.5, pos=(0, 0, 5))
+        for _ in range(120):
+            w.step()
+        np.testing.assert_allclose(g.pos, g_pos)
+
+    def test_bouncy_sphere(self):
+        from psfra.materials import Material
+        bouncy = Material("bouncy", friction=0.5, restitution=0.8)
+        w = World3D(dt=1 / 240)
+        w.add_ground()
+        s = w.add_sphere(0.3, pos=(0, 0, 4), material=bouncy)
+        peak_after = 0.0
+        v_prev = 0.0
+        for _ in range(240 * 4):
+            w.step()
+            if s.vel[2] > 0.5:  # just bounced
+                peak_after = max(peak_after, s.pos[2])
+        # dropped from 4 - 0.3; with e=0.8 it should rebound well above 1 m
+        self.assertGreater(peak_after, 1.5)
+
+
+class TestJoints3D(unittest.TestCase):
+    def test_ball_joint_holds_anchor(self):
+        w = World3D(dt=1 / 120)
+        anchor = Body3D(Sphere3D(0.3), pos=(0, 0, 5), dynamic=False)
+        w.add_body(anchor)
+        pend = w.add_sphere(0.3, pos=(1, 0, 5))
+        j = w.add_ball_joint(anchor, pend, anchor=(0.5, 0, 5))
+        for _ in range(120 * 3):
+            w.step()
+        self.assertLess(j.anchor_error, 0.05)
+        # it swung down below the anchor
+        self.assertLess(pend.pos[2], 5.0)
+
+    def test_revolute_motor_reaches_target(self):
+        w = World3D(gravity=(0, 0, 0), dt=1 / 240)
+        base = Body3D(Sphere3D(0.2), pos=(0, 0, 0), dynamic=False)
+        w.add_body(base)
+        arm = w.add_box((2, 0.2, 0.2), pos=(1, 0, 0))
+        j = w.add_revolute(base, arm, anchor=(0, 0, 0), axis=(0, 0, 1),
+                           motor={"kp": 40, "kd": 4, "max_torque": 50,
+                                  "target": 1.0})
+        for _ in range(240 * 3):
+            w.step()
+        self.assertAlmostEqual(j.rel_angle, 1.0, delta=0.05)
+        self.assertLess(j.anchor_error, 1e-3)
+        self.assertLess(j.axis_error, 1e-3)
+
+    def test_revolute_limits(self):
+        w = World3D(gravity=(0, 0, 0), dt=1 / 240)
+        base = Body3D(Sphere3D(0.2), pos=(0, 0, 0), dynamic=False)
+        w.add_body(base)
+        arm = w.add_box((2, 0.2, 0.2), pos=(1, 0, 0))
+        j = w.add_revolute(base, arm, anchor=(0, 0, 0), axis=(0, 0, 1),
+                           limits=(-0.5, 0.5))
+        arm.omega = np.array([0, 0, 3.0])
+        for _ in range(240 * 2):
+            w.step()
+        self.assertLessEqual(j.rel_angle, 0.6)
+        self.assertLess(j.anchor_error, 1e-3)
+
+    def test_set_motor_omega(self):
+        w = World3D(gravity=(0, 0, 0), dt=1 / 240)
+        base = Body3D(Sphere3D(0.2), pos=(0, 0, 0), dynamic=False)
+        w.add_body(base)
+        arm = w.add_box((2, 0.2, 0.2), pos=(1, 0, 0))
+        j = w.add_revolute(base, arm, anchor=(0, 0, 0), axis=(0, 0, 1))
+        j.set_motor(omega=2.0)
+        for _ in range(240):
+            w.step()
+        self.assertAlmostEqual(j.rel_omega_axis(), 2.0, delta=0.2)
+
+
+class TestThruster3D(unittest.TestCase):
+    def test_curve_and_clamp(self):
+        body = Body3D(Box3D((1, 1, 1)), pos=(0, 0, 0))
+        t = Thruster3D(body, curve=ThrustCurve([0, 1000], [0, 45]))
+        t.input = 500
+        self.assertAlmostEqual(t.thrust(), 22.5)
+        t.input = 5000
+        self.assertAlmostEqual(t.thrust(), 45.0)  # clamped
+        t.input = -10
+        self.assertAlmostEqual(t.thrust(), 0.0)
+
+    def test_world_direction_follows_body(self):
+        body = Body3D(Box3D((1, 1, 1)))
+        t = Thruster3D(body, direction_local=(0, 0, 1))
+        np.testing.assert_allclose(t.world_direction(), [0, 0, 1], atol=1e-12)
+        body.set_orientation(qaxis_angle((0, 1, 0), np.pi / 2))
+        np.testing.assert_allclose(t.world_direction(), [1, 0, 0], atol=1e-12)
+
+    def test_thruster_lifts_body(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        lander = w.add_box((0.8, 0.5, 0.8), pos=(0, 0, 4),
+                           material=WOOD, density=7.0)
+        t = Thruster3D(lander, anchor_local=(0, 0, -0.25),
+                       direction_local=(0, 0, 1),
+                       curve=ThrustCurve([0, 1000], [0, 45]))
+        t.input = 600
+        w.add_thruster(t)
+        for _ in range(120):
+            w.step()
+        self.assertGreater(lander.pos[2], 4.0)
+
+    def test_add_thruster_polymorphic(self):
+        w = World3D()
+        body = w.add_box((1, 1, 1), pos=(0, 0, 5))
+        t = Thruster3D(body)
+        got = w.add_thruster(t)
+        self.assertIs(got, t)
+        self.assertEqual(len(w.thrusters), 1)
+
+
+class TestCamera3D(unittest.TestCase):
+    def test_render_size_and_array(self):
+        w = World3D()
+        w.add_ground()
+        w.add_box((1, 1, 1), pos=(0, 0, 1), material=RUBBER)
+        w.add_sphere(0.4, pos=(2, 0, 1))
+        cam = Camera3D(width=200, height=150)
+        img = cam.render(w)
+        self.assertEqual(img.size, (200, 150))
+        arr = cam.render_array(w)
+        self.assertEqual(arr.shape, (150, 200, 3))
+
+    def test_body_behind_camera_not_drawn(self):
+        w = World3D()
+        cam = Camera3D(pos=(0, 0, 0), target=(1, 0, 0), width=64, height=64)
+        behind = w.add_sphere(1.0, pos=(-5, 0, 0))
+        img = cam.render(w)  # must not raise
+        self.assertEqual(img.size, (64, 64))
+
+
+class TestTask3D(unittest.TestCase):
+    def test_obs_dim(self):
+        rng = np.random.default_rng(0)
+        agent = make_landing_agent(MLP(NN_SIZES, rng=rng).params, rng)
+        w = World3D()
+        x = agent.observe(w)
+        self.assertEqual(x.shape, (NN_SIZES[0],))
+        self.assertTrue(np.all(np.isfinite(x)))
+
+    def test_episode_runs_and_scores(self):
+        rng = np.random.default_rng(1)
+        agent = make_landing_agent(MLP(NN_SIZES, rng=rng).params, rng)
+        score = landing_episode(agent, steps=200)
+        self.assertIsInstance(score, float)
+        self.assertGreaterEqual(score, 0.0)
+        self.assertTrue(np.isfinite(agent.body.pos).all())
+
+    def test_hover_controller_keeps_lander_up(self):
+        """Physics sanity: a fixed ~55% throttle should hold the lander up."""
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        lander = w.add_box((0.8, 0.5, 0.8), pos=(0, 0, 4),
+                           material=WOOD, density=7.0)
+        t = Thruster3D(lander, anchor_local=(0, 0, -0.25),
+                       direction_local=(0, 0, 1),
+                       curve=ThrustCurve([0, 1000], [0, 45]))
+        t.input = 520  # ~23.4 N vs ~22 N weight
+        w.add_thruster(t)
+        for _ in range(120 * 2):
+            w.step()
+        self.assertGreater(lander.pos[2], 4.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,165 @@
+"""World3D: bodies, joints, thrusters, scripts, agents — and the step loop.
+
+Mirrors the 2D `World` so tasks, scripts and the evolver carry over
+unchanged. Substep order: thrusters/joints add forces, velocities
+integrate, contacts are detected and solved, joints solve, positions and
+orientations integrate.
+"""
+import numpy as np
+
+from .bodies3d import Body3D
+from .collision3d import aabb_overlap, collide
+from .joints3d import BallJoint3D, RevoluteJoint3D
+from .quat3 import qintegrate
+from .shapes3d import Box3D, Sphere3D
+from .solver3d import ContactPoint3D, solve_contacts
+from .thrusters3d import Thruster3D
+from .scripts import Script
+
+
+class World3D:
+    def __init__(self, gravity=(0.0, 0.0, -9.81), dt=1.0 / 120.0):
+        self.gravity = np.asarray(gravity, dtype=float)
+        self.dt = float(dt)
+        self.time = 0.0
+        self.bodies = []
+        self.joints = []
+        self.thrusters = []
+        self.agents = []
+        self.scripts = []
+        self.contacts = []          # diagnostic: contacts from last substep
+
+    # ---- building --------------------------------------------------------
+    def add_body(self, body):
+        self.bodies.append(body)
+        return body
+
+    def add_box(self, size=(1.0, 1.0, 1.0), pos=(0.0, 0.0, 0.0),
+                material=None, static=False, orient=None, density=None,
+                name=""):
+        return self.add_body(Body3D(Box3D(size, density=density or 1.0),
+                                    pos=pos, orient=orient, material=material,
+                                    dynamic=not static, name=name))
+
+    def add_sphere(self, radius, pos=(0.0, 0.0, 0.0), material=None,
+                   static=False, density=None, name=""):
+        return self.add_body(Body3D(Sphere3D(radius, density=density or 1.0),
+                                    pos=pos, material=material,
+                                    dynamic=not static, name=name))
+
+    def add_ground(self, size=(60.0, 60.0), thickness=2.0, top=0.0,
+                   material=None):
+        return self.add_box((size[0], size[1], thickness),
+                            pos=(0.0, 0.0, top - thickness / 2.0),
+                            static=True, name="ground")
+
+    def add_ball_joint(self, a, b, anchor=None, name=""):
+        j = BallJoint3D(a, b, anchor, name)
+        self.joints.append(j)
+        return j
+
+    def add_revolute(self, a, b, anchor=None, axis=(0.0, 0.0, 1.0),
+                     motor=None, limits=None, name=""):
+        j = RevoluteJoint3D(a, b, anchor, axis, motor, limits, name)
+        self.joints.append(j)
+        return j
+
+    def add_thruster(self, body_or_thruster, **kw):
+        """Accept either a Thruster3D instance or a body + kwargs."""
+        if isinstance(body_or_thruster, Thruster3D):
+            t = body_or_thruster
+        else:
+            t = Thruster3D(body_or_thruster, **kw)
+        self.thrusters.append(t)
+        return t
+
+    def add_agent(self, agent):
+        self.agents.append(agent)
+        return agent
+
+    def add_script(self, source=None, path=None):
+        s = Script(source=source, path=path)
+        s.bind(self)
+        s.setup(self)
+        self.scripts.append(s)
+        return s
+
+    # ---- simulation ------------------------------------------------------
+    def step(self, dt=None, iterations=10):
+        dt = self.dt if dt is None else float(dt)
+        for ag in self.agents:
+            if not ag.done:
+                ag.act(self)
+        n = max(1, int(round(dt / self.dt)))
+        h = dt / n
+        for _ in range(n):
+            self._substep(h, iterations)
+        for s in self.scripts:
+            s.step(self, dt)
+        self.time += dt
+
+    def _substep(self, h, iterations):
+        for t in self.thrusters:
+            t.apply()
+        for j in self.joints:
+            if isinstance(j, RevoluteJoint3D):
+                j.apply_motor(h)
+
+        for b in self.bodies:
+            if not b.dynamic:
+                continue
+            b.vel = b.vel + h * (b.force * b.inv_mass + self.gravity)
+            b.omega = b.omega + h * (b.inv_inertia_world @ b.torque)
+
+        self.contacts = self._detect(h)
+        solve_contacts(self.contacts, iterations)
+        for j in self.joints:
+            j.solve(h)
+
+        for b in self.bodies:
+            if not b.dynamic:
+                continue
+            b.pos = b.pos + h * b.vel
+            b.orient = qintegrate(b.orient, b.omega, h)
+            b._update_inertia()
+            b.force[:] = 0.0
+            b.torque[:] = 0.0
+
+    def _detect(self, h):
+        pts = []
+        n = len(self.bodies)
+        aabbs = [b.aabb() for b in self.bodies]
+        for i in range(n):
+            for k in range(i + 1, n):
+                a, b = self.bodies[i], self.bodies[k]
+                if not a.dynamic and not b.dynamic:
+                    continue
+                lo1, hi1 = aabbs[i]
+                lo2, hi2 = aabbs[k]
+                if np.any(hi1 < lo2) or np.any(hi2 < lo1):
+                    continue
+                m = collide(a, b)
+                if m is None:
+                    continue
+                for idx in range(len(m)):
+                    pts.append(ContactPoint3D(
+                        a, b, m.points[idx], m.normals[idx],
+                        float(m.penetration[idx]), h))
+        return pts
+
+    def run(self, seconds, on_step=None):
+        end = self.time + float(seconds)
+        while self.time < end - 1e-9:
+            self.step()
+            if on_step is not None:
+                on_step(self)
+
+    # ---- queries ---------------------------------------------------------
+    def bodies_near(self, point, radius):
+        p = np.asarray(point, dtype=float)
+        out = []
+        for b in self.bodies:
+            half = b.shape.aabb_half(b.pos, b.orient).max()
+            if float(np.linalg.norm(b.pos - p)) <= radius + half:
+                out.append(b)
+        return out

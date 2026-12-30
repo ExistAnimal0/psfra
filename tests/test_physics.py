@@ -1,0 +1,121 @@
+import unittest
+
+import numpy as np
+
+from psfra import World
+from psfra.bodies import Body
+from psfra.materials import Material, DEFAULT, RUBBER, ICE
+from psfra.shapes import Circle, Polygon, box_verts
+
+
+class TestPhysics(unittest.TestCase):
+    def test_box_falls_and_rests(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        box = w.add_box(1.0, 1.0, pos=(0.0, 5.0), name="box")
+        w.run(5.0)
+        self.assertGreater(box.pos[1], 0.45)
+        self.assertLess(box.pos[1], 0.60)
+        self.assertLess(box.speed(), 0.15)
+
+    def test_static_body_does_not_move(self):
+        w = World()
+        g = w.add_ground()
+        w.run(1.0)
+        self.assertEqual(g.pos[1], -1.0)
+
+    def test_bouncy_ball(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        bouncy = Material("bouncy", friction=0.5, restitution=0.9)
+        ball = w.add_circle(0.4, pos=(0.0, 8.0), material=bouncy)
+        ys = []
+        for _ in range(600):
+            w.step()
+            ys.append(ball.pos[1])
+        ys = np.array(ys)
+        first_hit = int(np.argmax(ys < 0.45))
+        self.assertGreater(float(ys[first_hit:].max()), 1.0,
+                           "ball should bounce back up metres")
+
+    def test_friction_stops_sliding(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        grippy = Material("grip", friction=2.0)
+        box = w.add_box(0.5, 0.5, pos=(0.0, 0.25), material=grippy)
+        box.vel[0] = 5.0
+        w.run(2.0)
+        self.assertGreater(box.pos[0], 0.3, "box should have slid")
+        self.assertLess(box.speed(), 0.1, "friction should stop the slide")
+        self.assertLess(box.pos[0], 3.0)
+
+    def test_ice_slides_far(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        box = w.add_box(0.5, 0.5, pos=(0.0, 0.25), material=ICE)
+        box.vel[0] = 4.0
+        w.run(2.0)
+        self.assertGreater(box.pos[0], 4.5, "ice should barely slow it")
+
+    def test_circle_rests_on_ground(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        ball = w.add_circle(0.5, pos=(0.0, 3.0), material=RUBBER)
+        w.run(4.0)
+        self.assertAlmostEqual(ball.pos[1], 0.5, delta=0.05)
+
+    def test_box_box_stack_is_stable(self):
+        w = World(dt=1 / 120)
+        w.add_ground()
+        a = w.add_box(1.0, 1.0, pos=(0.0, 0.5))
+        b = w.add_box(1.0, 1.0, pos=(0.0, 1.5))
+        c = w.add_box(1.0, 1.0, pos=(0.0, 2.5))
+        w.run(3.0)
+        self.assertAlmostEqual(a.pos[1], 0.5, delta=0.15)
+        self.assertAlmostEqual(b.pos[1], 1.5, delta=0.2)
+        self.assertAlmostEqual(c.pos[1], 2.5, delta=0.25)
+
+    def test_mass_from_density(self):
+        steel = Material("s", density=7.8)
+        b = Body(Polygon(box_verts(1.0, 1.0)), material=steel)
+        self.assertAlmostEqual(b.mass, 7.8, places=6)
+        self.assertGreater(b.inertia, 0.0)
+
+
+class TestJoints(unittest.TestCase):
+    def test_anchor_holds(self):
+        w = World(dt=1 / 120)
+        a = w.add_box(1.0, 1.0, pos=(0.0, 5.0))
+        b = w.add_box(1.0, 1.0, pos=(0.8, 5.0))
+        j = w.add_joint(a, b, anchor=(0.5, 5.0))
+        w.run(2.0)
+        self.assertLess(j.anchor_error, 0.05)
+        self.assertLess(a.pos[1], 4.0, "should have fallen")
+
+
+
+
+    def test_motor_drives_angle(self):
+        w = World(dt=1 / 120)
+        base = w.add_box(1.0, 1.0, pos=(0.0, 5.0), static=True)
+        arm = w.add_box(2.0, 0.3, pos=(1.5, 5.0))
+        j = w.add_joint(base, arm, anchor=(0.5, 5.0),
+                        motor={"target": -1.0, "kp": 200.0, "kd": 20.0,
+                               "max_torque": 500.0})
+        w.run(3.0)
+        self.assertAlmostEqual(j.rel_angle(), -1.0, delta=0.1)
+
+    def test_limits(self):
+        w = World(dt=1 / 120)
+        base = w.add_box(1.0, 1.0, pos=(0.0, 5.0), static=True)
+        arm = w.add_box(2.0, 0.3, pos=(1.5, 5.0))
+        j = w.add_joint(base, arm, anchor=(0.5, 5.0),
+                        limits=(-0.5, 0.5),
+                        motor={"target": -2.0, "kp": 200.0, "kd": 20.0,
+                               "max_torque": 500.0})
+        w.run(3.0)
+        self.assertGreaterEqual(j.rel_angle(), -0.55)
+
+
+if __name__ == "__main__":
+    unittest.main()
