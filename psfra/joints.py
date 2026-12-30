@@ -71,6 +71,14 @@ class RevoluteJoint:
         else:
             return
         tau = float(np.clip(tau, -max_t, max_t))
+        # A servo driving past a hard stop fights the limit solver; the two
+        # amplify each other until the hinge diverges. At the stop the servo
+        # damps instead of pushing.
+        if self.limits is not None:
+            lo, hi = self.limits
+            rel = self.rel_angle()
+            if (rel > hi and tau > 0.0) or (rel < lo and tau < 0.0):
+                tau = float(np.clip(-kd * self.rel_omega(), -max_t, max_t))
         self.b.apply_torque(tau)
         self.a.apply_torque(-tau)
 

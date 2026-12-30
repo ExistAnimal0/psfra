@@ -90,7 +90,18 @@ class RevoluteJoint3D:
         self.limits = limits
         self.anchor_error = 0.0
         self.axis_error = 0.0
-        self.rel_angle = 0.0   # tracked incrementally about the hinge axis
+        # A direction perpendicular to the hinge axis, in the bodies' shared
+        # local frame; the hinge angle is measured about the axis from it. An
+        # anchor offset along the axis, or absent, cannot serve as one.
+        ref = self.rB_local
+        if float(np.linalg.norm(ref)) < 1e-9:
+            ref = self.rA_local
+        n_ref = float(np.linalg.norm(ref))
+        if n_ref < 1e-9 or abs(float(ref @ self.axis_local_a)) > 0.9 * n_ref:
+            ref = _perpendicular(self.axis_local_a)
+        ref = ref - float(ref @ self.axis_local_a) * self.axis_local_a
+        self.ref_local = ref / max(1e-12, float(np.linalg.norm(ref)))
+        self.rel_angle = 0.0   # refreshed from the orientations each step
 
     # ---- helpers ---------------------------------------------------------
     def world_anchor(self):
@@ -98,6 +109,19 @@ class RevoluteJoint3D:
 
     def hinge_axis(self):
         return qrot(self.a.orient, self.axis_local_a)
+
+    def rel_angle_about_axis(self):
+        """Signed relative rotation of B about A around the hinge axis.
+
+        Measured from the orientations rather than integrated from angular
+        velocity: the alignment solver rotates bodies slightly off-axis, and an
+        integrated angle never recovers those corrections, so a servo on it
+        chases a drifting target and diverges.
+        """
+        n = self.hinge_axis()
+        u = qrot(self.a.orient, self.ref_local)
+        v = qrot(self.b.orient, self.ref_local)
+        return float(np.arctan2(float(n @ np.cross(u, v)), float(u @ v)))
 
     def rel_omega_axis(self):
         return float((self.b.omega - self.a.omega) @ self.hinge_axis())
@@ -120,21 +144,29 @@ class RevoluteJoint3D:
         kd = m.get("kd", 4.0)
         max_t = m.get("max_torque", 50.0)
         if "target" in m:
-            err = m["target"] - self.rel_angle
+            err = m["target"] - self.rel_angle_about_axis()
             tau = kp * err - kd * self.rel_omega_axis()
         elif "omega" in m:
             tau = kp * (m["omega"] - self.rel_omega_axis())
         else:
             return
         tau = float(np.clip(tau, -max_t, max_t))
+        # A servo driving past a hard stop fights the limit solver; the two
+        # amplify each other until the hinge diverges. At the stop the servo
+        # damps instead of pushing.
+        if self.limits is not None:
+            lo, hi = self.limits
+            rel = self.rel_angle_about_axis()
+            if (rel > hi and tau > 0.0) or (rel < lo and tau < 0.0):
+                tau = float(np.clip(-kd * self.rel_omega_axis(), -max_t, max_t))
         axis_w = self.hinge_axis()
         self.b.apply_torque(tau * axis_w)
         self.a.apply_torque(-tau * axis_w)
 
     # ---- stepping --------------------------------------------------------
     def solve(self, h, beta=0.2):
-        # track the relative angle about the hinge axis
-        self.rel_angle += self.rel_omega_axis() * h
+        # the hinge angle, read from the orientations (see rel_angle_about_axis)
+        self.rel_angle = self.rel_angle_about_axis()
 
         a, b = self.a, self.b
         Minv = np.zeros((12, 12))
@@ -211,6 +243,13 @@ class RevoluteJoint3D:
                 lam = (target_w - wrel) / kmass
                 b.omega += lam * (b.inv_inertia_world @ aW)
                 a.omega -= lam * (a.inv_inertia_world @ aW)
+
+
+def _perpendicular(axis):
+    """Any unit vector perpendicular to `axis`."""
+    other = np.eye(3)[int(np.argmin(np.abs(axis)))]
+    v = np.cross(axis, other)
+    return v / max(1e-12, float(np.linalg.norm(v)))
 
 
 def _skew(r):
