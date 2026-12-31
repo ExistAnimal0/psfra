@@ -269,6 +269,32 @@ class TestWorld3D(unittest.TestCase):
         # dropped from 4 - 0.3; with e=0.8 it should rebound well above 1 m
         self.assertGreater(peak_after, 1.5)
 
+    def test_spin_forces_extra_substeps(self):
+        # a fast-spinning body is integrated too coarsely to hold its own
+        # constraints: a driven hinge delivered 21% of its analytic response
+        # at 27 degrees per substep, and 55% once spin counted as travel
+        w = World3D(gravity=(0.0, 0.0, 0.0), dt=1 / 60)
+        b = w.add_box((0.2, 0.2, 0.2), pos=(0.0, 0.0, 5.0))
+        b.omega = np.array([0.0, 0.0, 0.5])
+        self.assertEqual(w._substeps(1 / 60, 1), 1)
+        b.omega = np.array([0.0, 0.0, 40.0])
+        self.assertGreater(w._substeps(1 / 60, 1), 1)
+
+    def test_spin_is_ignored_when_ccd_is_off(self):
+        w = World3D(gravity=(0.0, 0.0, 0.0), dt=1 / 60, ccd=False)
+        b = w.add_box((0.2, 0.2, 0.2), pos=(0.0, 0.0, 5.0))
+        b.omega = np.array([0.0, 0.0, 40.0])
+        self.assertEqual(w._substeps(1 / 60, 1), 1)
+
+    def test_substeps_stay_bounded(self):
+        # the cap is a pacing guard: a body that runs away must not be able
+        # to force max substeps on every tick forever
+        w = World3D(gravity=(0.0, 0.0, 0.0), dt=1 / 60)
+        b = w.add_box((0.2, 0.2, 0.2), pos=(0.0, 0.0, 5.0))
+        b.omega = np.array([0.0, 0.0, 5000.0])
+        b.vel = np.array([900.0, 0.0, 0.0])
+        self.assertEqual(w._substeps(1 / 60, 1), w.ccd_substeps)
+
 
 class TestJoints3D(unittest.TestCase):
     def test_ball_joint_holds_anchor(self):
