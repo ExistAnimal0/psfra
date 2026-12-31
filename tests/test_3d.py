@@ -77,6 +77,49 @@ class TestShapes(unittest.TestCase):
         self.assertAlmostEqual(s.mass, 4.0 / 3.0 * np.pi)
 
 
+class TestBody3D(unittest.TestCase):
+    def _ke(self, b):
+        """0.5 m v^2 + 0.5 w^T I w, inertia carried into the world frame."""
+        R = qmat(b.orient)
+        I = R @ np.diag(b.shape.inertia) @ R.T
+        return (0.5 * b.mass * float(b.vel @ b.vel)
+                + 0.5 * float(b.omega @ (I @ b.omega)))
+
+    def test_kinetic_energy_matches_analytic(self):
+        b = Body3D(Box3D((0.2, 0.2, 0.2)))
+        b.vel = np.array([0.0, 0.17, 0.0])
+        b.omega = np.array([0.0, 0.0, 0.85])
+        self.assertAlmostEqual(b.kinetic_energy(), self._ke(b), places=12)
+
+    def test_kinetic_energy_uses_world_inertia(self):
+        # an off-axis spin on a rotated box: only the world-frame inertia
+        # gives the right answer
+        b = Body3D(Box3D((0.4, 0.2, 0.1), density=3.0))
+        b.set_orientation(qaxis_angle(np.array([0.3, 1.0, -0.2]), 0.7))
+        b.vel = np.array([1.0, -2.0, 0.5])
+        b.omega = np.array([0.3, 0.2, -0.7])
+        self.assertAlmostEqual(b.kinetic_energy(), self._ke(b), places=12)
+
+    def test_kinetic_energy_is_not_the_inverse_metric(self):
+        # regression: this used inv_mass and inv_inertia_world, which reported
+        # 6.8e3 J for a body whose true energy is 1.3e-4 J
+        b = Body3D(Box3D((0.2, 0.2, 0.2)))
+        b.vel = np.array([0.0, 0.17, 0.0])
+        b.omega = np.array([0.0, 0.0, 0.85])
+        self.assertLess(b.kinetic_energy(), 1.0)
+
+    def test_kinetic_energy_static_is_zero(self):
+        s = Body3D(Box3D((1.0, 1.0, 1.0)), dynamic=False)
+        s.vel = np.array([5.0, 0.0, 0.0])
+        s.omega = np.array([0.0, 0.0, 5.0])
+        self.assertEqual(s.kinetic_energy(), 0.0)
+
+    def test_dynamic_body_carries_its_mass(self):
+        b = Body3D(Box3D((0.2, 0.2, 0.2), density=2.0))
+        self.assertEqual(b.mass, b.shape.mass)
+        self.assertAlmostEqual(b.inv_mass, 1.0 / b.mass)
+
+
 class TestCollision(unittest.TestCase):
     def _world(self):
         return World3D(dt=1 / 120)

@@ -40,6 +40,7 @@ class Body3D:
             self.inv_mass = 0.0
             self.inv_inertia_world = np.zeros((3, 3))
         else:
+            self.mass = self.shape.mass
             self.inv_mass = 1.0 / self.shape.mass
             self._update_inertia()
 
@@ -104,8 +105,15 @@ class Body3D:
         return self.vel + np.cross(self.omega, r)
 
     def kinetic_energy(self):
+        """0.5 m v^2 + 0.5 w^T I w, with I taken in the world frame.
+
+        This was written against the inverses -- inv_mass and
+        inv_inertia_world -- which is not energy at all: an 8 g box spinning
+        at 0.85 rad/s reported 6.8e3 J where the true figure is 1.3e-4 J.
+        """
         if not self.dynamic:
             return 0.0
-        v2 = self.inv_mass * float(self.vel @ self.vel)
-        w = self.inv_inertia_world @ self.omega
-        return 0.5 * (v2 + float(self.omega @ w))
+        R = qmat(self.orient)
+        I_world = R @ (self.shape.inertia[:, None] * R.T)
+        return 0.5 * (self.mass * float(self.vel @ self.vel)
+                      + float(self.omega @ (I_world @ self.omega)))
