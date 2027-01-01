@@ -1,62 +1,54 @@
-"""PSFRA humanoid robot scene, 3D.
+"""PSFRA humanoid robot scene, 3D — seated, with moving legs.
 
     cd /home/joao/Projects/psfra
     /home/joao/Projects/.venv/bin/python -m psfra script3d examples/humanoid3d.py \
         --seconds 24 --frames humanoid3d.gif --view 8000
 
-(The CLI's fixed camera was framed for the 4.5 m gantry, so the committed
-GIF was rendered from (3.6, -4.2, 2.4) looking at (0, 0, 1.05); in
---view mode, orbit with WASD and zoom with Q/E.)
+z is up; the robot faces +x and sits on a bench. The lower body is
+jointed and MOVES: thighs hinge at the hips, shins at the knees, and
+the legs swing in antiphase like a person kicking their legs on a
+bench. Standing was the old design's compromise — a standing frame is
+a balance problem this engine has no controller for — but seated, the
+legs need no balance and swing freely.
 
-z is up; the robot faces +x. A standing humanoid: feet, shins, thighs,
-pelvis, torso and neck base are static — a standing frame is a balance
-problem this engine has no controller for, so the lower body is planted
-and the robot works from the waist up. The head turns on a neck yaw
-revolute; each arm hangs from the torso on a shoulder + elbow revolute
-(the showcase's pendulum pattern); two dark eyes ride ball joints on the
-head's face.
+The head turns on a neck yaw revolute; the eyes ride ball joints at
+their own centres of mass; each arm hangs from the torso on a
+shoulder + elbow revolute.
 
-Why it holds together (the robot3d rules, applied):
+The "rotators" — every revolute now wears a visible static housing:
+a sphere capping the pivot plus a yoke bridging it to the body
+(shoulders), or the sphere seated in the pelvis corner (hips). The
+limb hangs a fixed distance below the pivot, so the clearance between
+limb and housing is rotation-invariant: the arm's top face sits 0.10
+from the shoulder pivot against a 0.07 housing (0.03 clear), the
+thigh's rear face 0.08 from the hip pivot against a 0.06 housing
+(0.02 clear). No gap at the joints to stare at, and nothing to
+collide with at any joint angle.
 
-* The arms hang, never stand — pendulums, gravity taut against the
-  pivots. Servo gains are scaled per joint and sized against the real
-  gravity load of the whole distal chain, not the link's own inertia
-  (servo() alone under-provisions: 0.15 N·m of capacity against 0.4 of
-  load would stall a shoulder mid-swing). Shoulders run k=600, elbows
-  k=400 — both with >1.8x margin.
-* Nothing dynamic may touch a static body at speed. The eyes sit 5 mm
-  off the head's face; the arm corners clear the shoulder pads through
-  the whole swing; the forearms pass 2 cm outside the thighs in y, and
-  with the decoupled joint solver the out-of-plane drift is zero, so
-  that clearance never closes.
-* The neck anchor sits at the head's base and the head floats 1 cm
-  above the neck box: the yaw axis is vertical, gravity loads it not at
-  all, and the point constraint simply carries the head's weight.
+Joint ranges are clearance-derived, not guessed:
+
+* Knee (0.18, 0.78): past ~0.8 rad the shin's top corner swings up
+  into the thigh's underside — the showcase's 0.15 top-gap pattern
+  only buys ~0.75 rad of bend before the corner crosses the parent's
+  bottom plane. The 0.18 floor keeps the shin's bottom 5 cm clear of
+  the ground at the lowest hip position.
+* Hip (-0.40, +0.05): the thigh may lift (negative) but barely press
+  down — the shins already hang to 0.07 above the floor at rest.
+* Shoulder/elbow as before; servos sized against the real distal load,
+  not the link's own inertia (shoulders+hips k=600, elbows+knees 400).
 """
 import math
 
 import numpy as np
 
 from psfra.bodies3d import Body3D
-from psfra.materials import FOAM, STEEL, Material
-from psfra.shapes3d import Box3D
+from psfra.materials import FOAM, RUBBER, STEEL, Material
+from psfra.shapes3d import Box3D, Sphere3D
 
 DARK = Material("dark_panel", friction=0.5, density=1.0, color=(38, 40, 46))
 
-# ---- layout (z heights; the robot faces +x) -------------------------------
-# feet    0.00 .. 0.08   shins 0.08 .. 0.50   thighs 0.50 .. 0.92  (static)
-# pelvis  0.92 .. 1.10   torso 1.10 .. 1.60   neck 1.60 .. 1.72    (static)
-# head    1.73 .. 1.99   dynamic, neck yaw anchor (0, 0, 1.72), axis z
-# eyes    ball-jointed to the head, 5 mm off its face
-# shoulders (0, ±0.30, 1.52), axis y — arms swing forward/back in x-z
-# upper arm 1.37 .. 0.87 hanging (top 0.15 below the pivot)
-# elbows  (0, ±0.30, 0.90); forearms 0.75 .. 0.30, tops 0.15 below
-# shoulder pads (static decor) 1.50 .. 1.62, clear of the corner sweep
-
-SHOULDER_K = 600.0
-ELBOW_K = 400.0
-SWING = 0.55           # shoulder amplitude, rad
-SWING_RATE = 1.0       # rad/s
+LEG_RATE = 1.1           # rad/s of the leg swing
+ARM_RATE = 0.9
 
 
 def servo(body, axis, k=120.0):
@@ -72,76 +64,108 @@ def setup(world):
     world.dt = 1 / 60.0
     world.add_ground()
 
-    # ---- the planted lower body ----
-    for sy in (1.0, -1.0):
-        y = 0.16 * sy
-        world.add_box((0.30, 0.14, 0.08), pos=(0.06, y, 0.04), static=True,
-                      material=STEEL, name="foot")
-        world.add_box((0.12, 0.12, 0.42), pos=(0.0, y, 0.29), static=True,
-                      material=STEEL, name="shin")
-        world.add_box((0.14, 0.14, 0.42), pos=(0.0, y, 0.71), static=True,
-                      material=STEEL, name="thigh")
-    world.add_box((0.24, 0.46, 0.18), pos=(0.0, 0.0, 1.01), static=True,
-                  material=STEEL, name="pelvis")
-    torso = world.add_box((0.26, 0.42, 0.50), pos=(0.0, 0.0, 1.35),
+    # ---- the bench ----
+    # seat narrow (y ±0.20) and pulled back (front edge x=0.25): the arms
+    # hang at y 0.245..0.355 and the shins swing from x≈0.49 — these
+    # clearances make limb-vs-bench contact structurally impossible
+    world.add_box((0.60, 0.40, 0.08), pos=(-0.05, 0.0, 0.51), static=True,
+                  material=STEEL, name="seat")
+    for sx in (-0.25, -0.05):
+        for sy in (-0.16, 0.16):
+            world.add_box((0.08, 0.08, 0.47), pos=(sx, sy, 0.235),
+                          static=True, material=STEEL, name="bench_leg")
+
+    # ---- pelvis, torso, neck (static; the robot sits on the bench) ----
+    pelvis = world.add_box((0.24, 0.46, 0.18), pos=(-0.02, 0.0, 0.64),
+                           static=True, material=STEEL, name="pelvis")
+    torso = world.add_box((0.26, 0.42, 0.50), pos=(0.0, 0.0, 0.98),
                           static=True, material=STEEL, name="torso")
-    # chest core: a lit panel on the breast (static decor, may overlap)
-    world.add_box((0.06, 0.16, 0.16), pos=(0.14, 0.0, 1.40), static=True,
+    world.add_box((0.06, 0.16, 0.16), pos=(0.14, 0.0, 1.03), static=True,
                   material=FOAM, name="core")
-    world.add_box((0.10, 0.10, 0.12), pos=(0.0, 0.0, 1.66), static=True,
+    world.add_box((0.10, 0.10, 0.12), pos=(0.0, 0.0, 1.29), static=True,
                   material=STEEL, name="neck")
 
-    # ---- the head: dynamic, yaw on a neck revolute ----
-    head = world.add_box((0.24, 0.26, 0.26), pos=(0.0, 0.0, 1.86),
+    # ---- head: dynamic, yaw on a neck revolute ----
+    head = world.add_box((0.24, 0.26, 0.26), pos=(0.0, 0.0, 1.49),
                          material=STEEL, density=2.0, name="head")
-    world.neck = world.add_revolute(torso, head, anchor=(0.0, 0.0, 1.72),
+    world.neck = world.add_revolute(torso, head, anchor=(0.0, 0.0, 1.35),
                                     axis=(0.0, 0.0, 1.0),
                                     motor=servo(head, (0.0, 0.0, 1.0), k=60.0),
                                     limits=(-0.9, 0.9), name="neck_yaw")
-
-    # eyes: 5 mm off the face, ball-jointed at their own centres of mass —
-    # a ball joint with the anchor at the CoM carries the eye's weight with
-    # no tipping moment, and nothing spins them
     for side, sy in (("l", 1.0), ("r", -1.0)):
         eye = world.add_body(Body3D(Box3D((0.03, 0.05, 0.05), density=7.8),
-                                    pos=(0.14, 0.06 * sy, 1.89),
+                                    pos=(0.14, 0.06 * sy, 1.52),
                                     material=DARK, name=f"eye_{side}"))
-        world.add_ball_joint(head, eye, anchor=(0.14, 0.06 * sy, 1.89),
+        world.add_ball_joint(head, eye, anchor=(0.14, 0.06 * sy, 1.52),
                              name=f"eye_mount_{side}")
 
-    # ---- the arms: shoulder + elbow, mirrored ----
+    # ---- arms: static rotator housing + shoulder/elbow revolutes ----
     axis = (0.0, 1.0, 0.0)
     for side, sy in (("l", 1.0), ("r", -1.0)):
         y = 0.30 * sy
-        # shoulder pad, static decor above the arm's corner sweep
-        world.add_box((0.14, 0.10, 0.12), pos=(0.0, 0.26 * sy, 1.56),
-                      static=True, material=STEEL, name=f"pad_{side}")
+        # housing: sphere capping the pivot, yoke bridging to the torso
+        world.add_body(Body3D(Sphere3D(0.07, density=2.0),
+                              pos=(0.0, y, 1.13), material=STEEL,
+                              dynamic=False, name=f"shoulder_{side}"))
+        world.add_box((0.08, 0.12, 0.12), pos=(0.0, 0.24 * sy, 1.13),
+                      static=True, material=STEEL, name=f"yoke_{side}")
 
-        upper = world.add_box((0.11, 0.11, 0.50), pos=(0.0, y, 1.12),
+        upper = world.add_box((0.11, 0.11, 0.40), pos=(0.0, y, 0.83),
                               material=STEEL, density=7.8,
                               name=f"upper_{side}")
-        setattr(world, f"shoulder_{side}", world.add_revolute(
-            torso, upper, anchor=(0.0, y, 1.52), axis=axis,
-            motor=servo(upper, axis, k=SHOULDER_K),
-            limits=(-1.2, 1.2), name=f"shoulder_{side}"))
+        setattr(world, f"shoulder_j_{side}", world.add_revolute(
+            torso, upper, anchor=(0.0, y, 1.13), axis=axis,
+            motor=servo(upper, axis, k=600.0),
+            limits=(-1.2, 1.2), name=f"shoulder_j_{side}"))
 
-        fore = world.add_box((0.10, 0.10, 0.45), pos=(0.0, y, 0.525),
+        fore = world.add_box((0.10, 0.10, 0.37), pos=(0.0, y, 0.375),
                              material=STEEL, density=7.8, name=f"fore_{side}")
         setattr(world, f"elbow_{side}", world.add_revolute(
-            upper, fore, anchor=(0.0, y, 0.90), axis=axis,
-            motor=servo(fore, axis, k=ELBOW_K),
-            limits=(-1.3, 1.3), name=f"elbow_{side}"))
+            upper, fore, anchor=(0.0, y, 0.66), axis=axis,
+            motor=servo(fore, axis, k=400.0),
+            limits=(-0.7, 0.7), name=f"elbow_{side}"))
+
+    # ---- legs: static hip housings seated in the pelvis corners,
+    #      thigh hinges at the hip, shin at the knee ----
+    for side, sy in (("l", 1.0), ("r", -1.0)):
+        y = 0.16 * sy
+        world.add_body(Body3D(Sphere3D(0.06, density=2.0),
+                              pos=(0.10, y, 0.58), material=STEEL,
+                              dynamic=False, name=f"hip_{side}"))
+
+        thigh = world.add_box((0.40, 0.13, 0.13), pos=(0.38, y, 0.615),
+                              material=STEEL, density=7.8,
+                              name=f"thigh_{side}")
+        setattr(world, f"hip_j_{side}", world.add_revolute(
+            pelvis, thigh, anchor=(0.10, y, 0.58), axis=axis,
+            motor=servo(thigh, axis, k=600.0),
+            limits=(-0.40, 0.05), name=f"hip_j_{side}"))
+
+        shin = world.add_box((0.12, 0.12, 0.40), pos=(0.55, y, 0.265),
+                             material=STEEL, density=7.8, name=f"shin_{side}")
+        setattr(world, f"knee_{side}", world.add_revolute(
+            thigh, shin, anchor=(0.55, y, 0.615), axis=axis,
+            motor=servo(shin, axis, k=400.0),
+            limits=(0.18, 0.78), name=f"knee_{side}"))
 
 
 def step(world, dt):
     t = world.time
+    s = t * LEG_RATE
 
-    # arms swing in antiphase, elbows flex a beat behind the shoulders
-    swing = math.sin(t * SWING_RATE)
-    world.shoulder_l.set_motor(target=swing * SWING)
-    world.shoulder_r.set_motor(target=-swing * SWING)
-    world.elbow_l.set_motor(target=0.30 + 0.25 * math.sin(t * SWING_RATE + 1.2))
-    world.elbow_r.set_motor(target=0.30 + 0.25 * math.sin(t * SWING_RATE + 1.2 + math.pi))
+    # legs swing in antiphase: as one hip lifts (negative hinge angles
+    # raise the knee end), its knee extends; the other leg mirrors
+    world.hip_j_l.set_motor(target=-0.12 - 0.15 * math.sin(s))
+    world.knee_l.set_motor(target=0.45 - 0.25 * math.sin(s))
+    world.hip_j_r.set_motor(target=-0.12 + 0.15 * math.sin(s))
+    world.knee_r.set_motor(target=0.45 + 0.25 * math.sin(s))
+
+    # arms swing in antiphase, elbows flex a beat behind
+    a = math.sin(t * ARM_RATE)
+    world.shoulder_j_l.set_motor(target=a * 0.40)
+    world.shoulder_j_r.set_motor(target=-a * 0.40)
+    world.elbow_l.set_motor(target=0.30 + 0.25 * math.sin(t * ARM_RATE + 1.2))
+    world.elbow_r.set_motor(target=0.30 + 0.25 * math.sin(t * ARM_RATE + 1.2 + math.pi))
 
     # the head looks slowly from side to side
     world.neck.set_motor(target=math.sin(t * 0.45) * 0.7)
