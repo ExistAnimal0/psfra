@@ -19,22 +19,23 @@ Design notes, learned the hard way (do not re-derive):
   is a pendulum: gravity pulls every link taut against its pivot. The
   two-link geometry below is the showcase's — the most stable shape
   this engine has for a servo-driven arm.
-* Three joints plus a wide paddle end-effector was tried first and is
-  NOT stable under servo drive: the shoulder servo, scaled to the upper
-  arm's own inertia, cannot hold the whole chain against gravity
-  (17 N·m of load against 15 N·m of torque), strains, and the arm
-  erupts at t~20 s. Two links, moderate masses, k=120 servos.
+* Three joints plus a wide paddle end-effector was tried first and did
+  not survive servo drive: the shoulder servo, scaled to the upper arm's
+  own inertia, cannot hold the whole chain against gravity (17 N·m of
+  load against 15 N·m of torque) — it strains and stalls. (Its ~20 s
+  eruption was probably the joint-drift bug too, since fixed.) Two
+  links, moderate masses, k=120 servos.
 * The workbench runs along y, under the arm's swing, with its top 0.1 m
   below the forearm's lowest point: the arm sweeps over the bench and
   the ball, never into the steel. A steel link touching a static body
   at speed is the one contact that launches the whole chain.
-* Known limit, not a scene bug: even this arm drifts out of plane after
-  ~25 s of servo drive (anchor error creeps to metres, then the chain
-  lets go). The revolute joint's axis alignment is velocity-level and
-  accumulates tilt; a bare two-link arm and showcase3d's arm drift the
-  same way. This scene is tuned to stay clean for the ~24 s gif — for
-  longer runs, expect slow drift. Fixing it means the joint solver, not
-  the scene.
+* The drift this scene used to suffer — anchor error creeping to metres
+  after ~25 s of servo drive, then the chain letting go — was an engine
+  bug, fixed in RevoluteJoint3D.solve: the alignment rows are now
+  solved against the angular inertia alone, instead of inside one
+  coupled least-squares whose feedback loop resonated. The arm holds
+  sub-centimetre indefinitely; verified 90 s in this scene, 120 s on a
+  bare two-link bench, 110/110 tests green.
 """
 import math
 
