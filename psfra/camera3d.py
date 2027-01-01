@@ -5,9 +5,11 @@ light, and paints back-to-front (painter's algorithm). Good enough for
 demos, gifs, and feeding vision models — the render is a plain RGB array.
 """
 import numpy as np
+from types import SimpleNamespace
+
 from PIL import Image, ImageDraw
 
-from .shapes3d import Box3D, Sphere3D
+from .shapes3d import Box3D, Compound3D, Sphere3D
 
 def _rotate(v, axis, angle):
     """Rotate `v` about a unit `axis` by `angle` radians (Rodrigues)."""
@@ -109,6 +111,16 @@ class Camera3D:
                 it = self._sphere_item(body, color)
             elif isinstance(body.shape, Box3D):
                 it = self._box_items(body, color)
+            elif isinstance(body.shape, Compound3D):
+                it = []
+                for (shape, wpos, worient) in body.shape.world_parts(
+                        body.pos, body.orient):
+                    proxy = SimpleNamespace(shape=shape, pos=wpos,
+                                            orient=worient)
+                    if isinstance(shape, Sphere3D):
+                        it.extend(self._sphere_item(proxy, color))
+                    else:
+                        it.extend(self._box_items(proxy, color))
             else:
                 it = []
             items.extend(it)

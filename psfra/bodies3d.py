@@ -3,7 +3,7 @@ import numpy as np
 
 from .materials import DEFAULT
 from .quat3 import qidentity, qintegrate, qmat
-from .shapes3d import Box3D, Sphere3D
+from .shapes3d import Box3D, Compound3D, Sphere3D
 
 
 class Body3D:
@@ -16,7 +16,7 @@ class Body3D:
 
     def __init__(self, shape, pos=(0.0, 0.0, 0.0), orient=None,
                  material=None, dynamic=True, density=None, name=None):
-        if isinstance(shape, (Sphere3D, Box3D)):
+        if isinstance(shape, (Sphere3D, Box3D, Compound3D)):
             self.shape = shape
         else:
             raise TypeError(f"unsupported 3D shape: {shape!r}")
@@ -46,15 +46,22 @@ class Body3D:
 
     def _default_density(self):
         s = self.shape
+        if isinstance(s, Compound3D):
+            return s.mass / s.volume
         if isinstance(s, Sphere3D):
             return s.mass / ((4.0 / 3.0) * np.pi * s.radius ** 3)
         return s.mass / float(np.prod(s.size))
 
     def _update_inertia(self):
-        """World-space inverse inertia: I^-1 = R diag(1/ii) R^T."""
+        """World-space inverse inertia: I^-1 = R I_body^-1 R^T.
+
+        I_body is diagonal for a single box/sphere but a full matrix for a
+        Compound3D, where offset parts contribute products of inertia.
+        """
         R = qmat(self.orient)
-        ii = 1.0 / self.shape.inertia
-        self.inv_inertia_world = R @ (ii[:, None] * R.T)
+        I = self.shape.inertia
+        inv_body = np.diag(1.0 / I) if np.ndim(I) == 1 else np.linalg.inv(I)
+        self.inv_inertia_world = R @ inv_body @ R.T
 
     def set_orientation(self, orient):
         self.orient = np.asarray(orient, dtype=float)
@@ -97,6 +104,8 @@ class Body3D:
         self.torque[:] = 0.0
 
     def aabb(self):
+        if isinstance(self.shape, Compound3D):
+            return self.shape.world_aabb(self.pos, self.orient)
         half = self.shape.aabb_half(self.pos, self.orient)
         return self.pos - half, self.pos + half
 
@@ -114,6 +123,7 @@ class Body3D:
         if not self.dynamic:
             return 0.0
         R = qmat(self.orient)
-        I_world = R @ (self.shape.inertia[:, None] * R.T)
+        I = self.shape.inertia
+        I_world = R @ (I[:, None] * R.T) if np.ndim(I) == 1 else R @ I @ R.T
         return 0.5 * (self.mass * float(self.vel @ self.vel)
                       + float(self.omega @ (I_world @ self.omega)))

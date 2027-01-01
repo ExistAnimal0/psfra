@@ -76,3 +76,78 @@ class Box3D:
         """Conservative world-space AABB half-extents (|R| bound)."""
         R = np.abs(qmat(orient))
         return R @ self.half
+
+
+class Compound3D:
+    """A rigid body made of several convex parts locked together.
+
+    ``parts`` is a list of ``(shape, center)`` pairs, where *shape* is a
+    Box3D or Sphere3D (each already carrying its own mass and inertia from
+    its density) and *center* is that part's centre in the design frame.
+    The body's centre of mass is the mass-weighted average of the part
+    centres; the parts are internally re-expressed relative to it, so a
+    Compound3D placed at ``pos`` has its COM exactly at ``pos``.
+
+    ``mass`` is the total and ``inertia`` the FULL 3x3 tensor about the COM:
+    unlike a single box (diagonal, axis-aligned), offset parts contribute
+    products of inertia, so this must be a matrix. The solver already treats
+    ``inv_inertia_world`` as a full matrix, so nothing downstream changes.
+
+    This is what lets a limb be one solid piece with a non-convex profile —
+    a thigh with a tenon tab, a shin with a mortise notch — instead of a
+    single box, which is the only thing Box3D can express.
+    """
+
+    def __init__(self, parts):
+        parts = [(s, np.asarray(c, dtype=float)) for (s, c) in parts]
+        if not parts:
+            raise ValueError("Compound3D needs at least one part")
+        m_total = 0.0
+        com = np.zeros(3)
+        for s, c in parts:
+            m_total += s.mass
+            com += s.mass * c
+        com /= m_total
+        # re-express every part centre relative to the COM
+        self.parts = [(s, c - com) for (s, c) in parts]
+        self.mass = m_total
+        self.com = com   # COM in the design frame the parts were given in
+
+        E = np.eye(3)
+        inertia = np.zeros((3, 3))
+        volume = 0.0
+        for s, d in self.parts:
+            if isinstance(s, Sphere3D):
+                inertia += s.inertia[0] * E
+                volume += (4.0 / 3.0) * np.pi * s.radius ** 3
+            else:
+                inertia += np.diag(s.inertia)
+                volume += float(np.prod(s.size))
+            # parallel-axis shift from the part's own centre to the COM
+            inertia += s.mass * (float(d @ d) * E - np.outer(d, d))
+        self.inertia = inertia
+        self.volume = volume
+
+    def world_parts(self, pos, orient):
+        """[(shape, world_centre, world_orient)] — each part as a placed convex."""
+        R = qmat(orient)
+        pos = np.asarray(pos, dtype=float)
+        return [(s, pos + R @ d, orient) for (s, d) in self.parts]
+
+    def world_aabb(self, pos, orient):
+        """Tight-enough world AABB (lo, hi) covering every part."""
+        R = np.abs(qmat(orient))
+        pos = np.asarray(pos, dtype=float)
+        lo = np.full(3, np.inf)
+        hi = np.full(3, -np.inf)
+        for s, d in self.parts:
+            wc = pos + qmat(orient) @ d
+            if isinstance(s, Sphere3D):
+                r = s.radius
+                lo = np.minimum(lo, wc - r)
+                hi = np.maximum(hi, wc + r)
+            else:
+                h = R @ s.half          # conservative rotated-box half extents
+                lo = np.minimum(lo, wc - h)
+                hi = np.maximum(hi, wc + h)
+        return lo, hi

@@ -10,7 +10,7 @@ Manifold normals always point from body A to body B.
 import numpy as np
 
 from .quat3 import qmat
-from .shapes3d import Box3D, Sphere3D
+from .shapes3d import Box3D, Compound3D, Sphere3D
 
 _EPS = 1e-9
 
@@ -35,7 +35,47 @@ def aabb_overlap(a, b, margin=0.0):
     return bool(np.all(amin - margin <= bmax) and np.all(bmin - margin <= amax))
 
 
+class _Part:
+    """A body-like view of one Compound3D part: just (shape, pos, orient)."""
+    __slots__ = ("shape", "pos", "orient")
+
+    def __init__(self, shape, pos, orient):
+        self.shape = shape
+        self.pos = pos
+        self.orient = orient
+
+
 def collide(a, b):
+    """Return a Manifold3D (normal A->B) or None when not touching.
+
+    A Compound3D is decomposed into its convex parts; every part-pair contact
+    is merged into one manifold (normals stay A->B) so the solver resolves all
+    penetrations at once rather than only the deepest.
+    """
+    if isinstance(a.shape, Compound3D) or isinstance(b.shape, Compound3D):
+        return _collide_compound(a, b)
+    return _collide_single(a, b)
+
+
+def _collide_compound(a, b):
+    parts_a = (a.shape.world_parts(a.pos, a.orient)
+               if isinstance(a.shape, Compound3D) else [(a.shape, a.pos, a.orient)])
+    parts_b = (b.shape.world_parts(b.pos, b.orient)
+               if isinstance(b.shape, Compound3D) else [(b.shape, b.pos, b.orient)])
+    points, normals, penetration = [], [], []
+    for sha, pa, oa in parts_a:
+        for shb, pb, ob in parts_b:
+            m = _collide_single(_Part(sha, pa, oa), _Part(shb, pb, ob))
+            if m is not None:
+                points.extend(m.points)
+                normals.extend(m.normals)
+                penetration.extend(m.penetration)
+    if not points:
+        return None
+    return Manifold3D(points, normals, penetration)
+
+
+def _collide_single(a, b):
     """Return a Manifold3D (normal A->B) or None when not touching."""
     sa, sb = a.shape, b.shape
     if isinstance(sa, Sphere3D) and isinstance(sb, Sphere3D):

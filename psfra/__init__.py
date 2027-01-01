@@ -24,7 +24,7 @@ from .evolution import Evolver, EvolveConfig, breed, delta_breed
 
 # ---- 3D engine -----------------------------------------------------------
 from .quat3 import qmul, qrot, qmat, qaxis_angle, qintegrate, qidentity
-from .shapes3d import Sphere3D, Box3D
+from .shapes3d import Sphere3D, Box3D, Compound3D
 from .bodies3d import Body3D
 from .collision3d import collide as collide3d, Manifold3D, aabb_overlap
 from .solver3d import ContactPoint3D, solve_contacts as solve_contacts3d
@@ -45,7 +45,7 @@ __all__ = [
     "PID", "MLP", "Agent", "Camera", "Script", "World", "Viewer",
     "Evolver", "EvolveConfig", "breed", "delta_breed",
     "qmul", "qrot", "qmat", "qaxis_angle", "qintegrate", "qidentity",
-    "Sphere3D", "Box3D", "Body3D", "collide3d", "Manifold3D", "aabb_overlap",
+    "Sphere3D", "Box3D", "Compound3D", "Body3D", "collide3d", "Manifold3D", "aabb_overlap",
     "ContactPoint3D", "solve_contacts3d", "BallJoint3D", "RevoluteJoint3D",
     "Thruster3D", "Camera3D", "World3D",
     "landing_episode3d", "make_landing_agent3d", "obs3d", "__version__",

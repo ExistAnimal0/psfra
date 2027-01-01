@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from psfra import (World3D, Body3D, Box3D, Sphere3D, collide3d,
+from psfra import (World3D, Body3D, Box3D, Sphere3D, Compound3D, collide3d,
                    BallJoint3D, RevoluteJoint3D, Thruster3D, ThrustCurve,
                    Camera3D, qaxis_angle, qrot, qmat, qintegrate, qidentity)
 from psfra.materials import RUBBER, WOOD, ICE
@@ -513,6 +513,98 @@ class TestDeepOverlap3D(unittest.TestCase):
         w.add_ground()
         w.add_box((1.0, 1.0, 1.0), pos=(0.0, 0.0, 3.0))
         self.assertEqual(w._substeps(w.dt, 1), 1)
+
+
+class TestCompound3D(unittest.TestCase):
+    """Composite (multi-part) rigid bodies — the tenon-knee enabler."""
+
+    def _two_box(self, density=1.0, size=(0.2, 0.2, 0.2), dz=0.15):
+        return Compound3D([(Box3D(size, density=density), [0, 0, dz]),
+                           (Box3D(size, density=density), [0, 0, -dz])])
+
+    def test_single_part_matches_plain_box(self):
+        box = Box3D((0.2, 0.3, 0.4), density=5.0)
+        comp = Compound3D([(Box3D((0.2, 0.3, 0.4), density=5.0), [0, 0, 0])])
+        self.assertAlmostEqual(comp.mass, box.mass)
+        np.testing.assert_allclose(np.diag(comp.inertia), box.inertia, rtol=1e-9)
+
+    def test_com_is_mass_weighted_and_parts_recentered(self):
+        comp = self._two_box()
+        self.assertAlmostEqual(comp.mass, 0.016)
+        offs = [d for _, d in comp.parts]
+        np.testing.assert_allclose(offs[0], -offs[1], atol=1e-12)
+        first = sum(s.mass * d for s, d in comp.parts)
+        np.testing.assert_allclose(first, [0, 0, 0], atol=1e-12)
+
+    def test_parallel_axis_inertia_is_exact(self):
+        m, d, L = 0.008, 0.15, 0.2
+        comp = self._two_box(density=1.0, size=(L, L, L), dz=d)
+        I_own = m / 12.0 * (L * L + L * L)
+        self.assertAlmostEqual(comp.inertia[0, 0], 2 * (I_own + m * d * d), places=9)
+        self.assertAlmostEqual(comp.inertia[0, 2], 0.0, places=12)  # symmetric
+
+    def test_full_tensor_has_products_of_inertia(self):
+        d = 0.1
+        comp = Compound3D([(Box3D((0.05, 0.05, 0.05), density=1.0), [d, 0, d]),
+                           (Box3D((0.05, 0.05, 0.05), density=1.0), [-d, 0, -d])])
+        self.assertTrue(np.allclose(comp.inertia, comp.inertia.T))
+        self.assertTrue(np.all(np.linalg.eigvalsh(comp.inertia) > 0))
+        # parts offset in both x and z -> a genuine, non-zero Ixz product
+        self.assertNotAlmostEqual(float(comp.inertia[0, 2]), 0.0, places=6)
+
+    def test_compound_collision_part_pairs(self):
+        comp = Compound3D([(Box3D((0.2, 0.2, 0.4), density=7.8), [0, 0, 0]),
+                           (Box3D((0.08, 0.2, 0.1), density=7.8), [0.06, 0, -0.25])])
+        a = Body3D(comp, pos=(0, 0, 1.0))
+        hit = Body3D(Box3D((0.1, 0.2, 0.1)), pos=(0.06, 0, 0.75))   # on the tab
+        miss = Body3D(Box3D((0.1, 0.2, 0.1)), pos=(0.06, 0, 0.30))  # clear of it
+        self.assertIsNotNone(collide3d(a, hit))
+        self.assertIsNone(collide3d(a, miss))
+
+    def test_compound_falls_under_gravity(self):
+        w = World3D(dt=1 / 120)
+        b = w.add_body(Body3D(self._two_box(density=7.8), pos=(0, 0, 2.0)))
+        z0 = b.pos[2]
+        for _ in range(120):
+            w.step()
+        self.assertAlmostEqual(z0 - b.pos[2], 4.9, delta=0.2)
+        self.assertTrue(np.all(np.isfinite(b.pos)))
+        self.assertEqual(b.inv_inertia_world.shape, (3, 3))
+
+    def test_compound_renders(self):
+        w = World3D(dt=1 / 120)
+        w.add_ground()
+        w.add_body(Body3D(self._two_box(density=7.8), pos=(0, 0, 1.0)))
+        cam = Camera3D(pos=(3, -3, 2), target=(0, 0, 1), width=120, height=90)
+        arr = np.array(cam.render(w))
+        bg = np.array([24, 26, 32])
+        self.assertGreater(int(np.sum(np.any(arr != bg, axis=-1))), 0)
+
+    def test_revolute_holds_and_swings_composites(self):
+        # tenon-style knee: a fixed composite thigh hinged to a dynamic
+        # composite shin; the motor swings the shin and the joint must hold.
+        w = World3D(dt=1 / 120)
+        thigh = w.add_body(Body3D(
+            Compound3D([(Box3D((0.13, 0.13, 0.30), density=7.8), [0, 0, 0.15]),
+                        (Box3D((0.06, 0.13, 0.08), density=7.8), [0, 0, -0.04])]),
+            pos=(0, 0, 1.0), dynamic=False, name="thigh"))
+        shin = w.add_body(Body3D(
+            Compound3D([(Box3D((0.12, 0.12, 0.30), density=7.8), [0, 0, 0.0])]),
+            pos=(0, 0, 0.6), name="shin"))
+        # A weak, inertia-scaled motor. The set_motor() default (max_torque=50)
+        # overpowers the constraint solver on a light link and drifts the anchor
+        # -- for a plain box exactly as much as for a composite, so that drift is
+        # a motor-choice artefact, not a composite one.
+        j = w.add_revolute(thigh, shin, anchor=(0, 0, 0.85), axis=(0, 1, 0),
+                           motor={"kp": 2.0, "kd": 0.5, "max_torque": 0.05},
+                           limits=(-1.2, 1.2))
+        q0 = shin.orient.copy()
+        for _ in range(240):
+            j.set_motor(target=0.8)
+            w.step()
+        self.assertLess(j.anchor_error, 0.05)
+        self.assertTrue(np.all(np.isfinite(shin.pos)))
+        self.assertGreater(float(np.linalg.norm(shin.orient - q0)), 0.05)
 
 
 if __name__ == "__main__":

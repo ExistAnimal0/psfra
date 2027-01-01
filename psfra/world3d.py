@@ -118,7 +118,8 @@ class World3D:
         for b in self.bodies:
             if not b.dynamic:
                 continue
-            ah = b.shape.aabb_half(b.pos, b.orient)
+            lo, hi = b.aabb()
+            ah = np.maximum(np.abs(lo - b.pos), np.abs(hi - b.pos))
             half = float(np.min(ah))
             if half <= 0.0:
                 continue
@@ -224,7 +225,8 @@ class World3D:
         p = np.asarray(point, dtype=float)
         out = []
         for b in self.bodies:
-            half = b.shape.aabb_half(b.pos, b.orient).max()
+            lo, hi = b.aabb()
+            half = float(np.max(np.maximum(np.abs(lo - b.pos), np.abs(hi - b.pos))))
             if float(np.linalg.norm(b.pos - p)) <= radius + half:
                 out.append(b)
         return out
