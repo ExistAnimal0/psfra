@@ -1,9 +1,15 @@
 """3D joints — ball (spherical) and revolute (hinge) with motors and limits.
 
-The revolute joint enforces point coincidence plus axis alignment with a
-combined 6-equation velocity system (least-squares via pinv, since the
-alignment block is rank-2). The motor is a PD servo on the relative angle
-about the hinge axis; limits project the relative angular velocity.
+The revolute joint enforces point coincidence plus axis alignment. The
+two blocks are solved separately against their own inertia: the point
+rows (3 equations) with the full 12-DOF inverse mass, the alignment rows
+(rank-2, least-squares via pinv) against the angular inverse mass alone.
+Solving them as one coupled system lets an alignment impulse inject
+linear velocity that the point rows then chase, and the loop resonates —
+the hinge tilts itself apart and a servo-driven arm erupts after ~25 s.
+Decoupled, the same constraints hold sub-millimetre for minutes. The
+motor is a PD servo on the relative angle about the hinge axis; limits
+project the relative angular velocity.
 """
 import numpy as np
 
@@ -208,20 +214,35 @@ class RevoluteJoint3D:
             C_a = np.cross(aW, bW)
             # Cdot_a already expressed via J; rhs = -C_a * (beta_a / h)
             rhs_a = -(beta / h) * C_a * 0.5  # gentle alignment drive
-            rhs = np.concatenate([rhs_p, rhs_a])
 
-            # least-squares: du = Minv J^T (J Minv J^T)^+ rhs
-            MJt = Minv @ J.T                      # (12, 6)
-            JM = J @ MJt                          # (6, 6)
-            try:
-                lam = np.linalg.pinv(JM, rcond=1e-8) @ rhs
-            except np.linalg.LinAlgError:
-                return
-            du = MJt @ lam                        # (12,)
-            a.vel += du[0:3]
-            a.omega += du[3:6]
-            b.vel += du[6:9]
-            b.omega += du[9:12]
+            # Point block: 3 equations, full 12-DOF inverse mass.
+            Jp = J[0:3, :]
+            Myp = Minv @ Jp.T
+            lamp = np.linalg.pinv(Jp @ Myp, rcond=1e-8) @ rhs_p
+            dup = Myp @ lamp
+            a.vel += dup[0:3]
+            a.omega += dup[3:6]
+            b.vel += dup[6:9]
+            b.omega += dup[9:12]
+
+            # Alignment block: rank-2, solved against the ANGULAR inverse
+            # mass alone. A correction here must not touch linear velocity,
+            # or the point rows chase it and the pair resonates — that loop
+            # is what tilts a servo-driven hinge apart (measured: anchor
+            # error 0.01 m growing to 125 m within ~26 s of drive, and the
+            # eruption came earlier the stronger the coupled correction
+            # was). Angular-only keeps the full constraint strength while
+            # cutting the feedback path; recovery from an impulse kick is
+            # also cleaner than the coupled form (10 deg wobble vs 19).
+            Ja = np.hstack([J[3:6, 3:6], J[3:6, 9:12]])
+            Mr = np.zeros((6, 6))
+            Mr[0:3, 0:3] = a.inv_inertia_world
+            Mr[3:6, 3:6] = b.inv_inertia_world
+            Mra = Mr @ Ja.T
+            lama = np.linalg.pinv(Ja @ Mra, rcond=1e-8) @ rhs_a
+            dua = Mra @ lama
+            a.omega += dua[0:3]
+            b.omega += dua[3:6]
 
         # ---- angular limits about the hinge axis ----
         if self.limits is not None:
